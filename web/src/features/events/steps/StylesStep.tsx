@@ -5,7 +5,18 @@ import type { DanceStyle, Instructor } from '@umdsc/shared';
 import { call, errorMessage } from '../../../lib/api';
 import { PixelButton } from '../../../components/ui/PixelButton';
 import { getStyleColor } from '../../../theme/colors';
-import { instructorsForStyle, missingInstructorStyle, setStyleInstructors } from '../eventDraft';
+
+
+
+import { PixelPlusUserIcon, PixelSearchIcon } from '../../../components/ui/pixelIcons';
+
+import {
+  instructorsForStyle,
+  missingInstructorStyle,
+  normalizeInstructorName,
+  setStyleInstructors,
+  upsertInstructorInList
+} from '../eventDraft';
 import type { StepProps } from '../EventWizard';
 
 const STYLE_PALETTE = [
@@ -296,6 +307,7 @@ export const StylesStep: React.FC<StepProps> = ({ draft, onChange, onNext, onBac
                   {/* Section 3: Instructor Picker */}
                   <InstructorPicker
                     style={s}
+                    allStyles={styles}
                     instructors={instructors}
                     selected={draft.styleInstructors[s.id] || []}
                     onToggle={instructorId => toggleInstructor(s.id, instructorId)}
@@ -415,6 +427,7 @@ export const StylesStep: React.FC<StepProps> = ({ draft, onChange, onNext, onBac
 
 interface InstructorPickerProps {
   style: DanceStyle;
+  allStyles: DanceStyle[];
   instructors: Instructor[];
   selected: string[];
   onToggle(instructorId: string): void;
@@ -422,13 +435,70 @@ interface InstructorPickerProps {
 }
 
 /** The instructors teaching one ticked style in this event. */
-const InstructorPicker: React.FC<InstructorPickerProps> = ({ style, instructors, selected, onToggle, onReload }) => {
+const InstructorPicker: React.FC<InstructorPickerProps> = ({ style, allStyles, instructors, selected, onToggle, onReload }) => {
   const queryClient = useQueryClient();
   const [showAdd, setShowAdd] = useState(false);
+  const [showExisting, setShowExisting] = useState(false);
+  const [existingSearch, setExistingSearch] = useState('');
+  const [statusNote, setStatusNote] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [contact, setContact] = useState('');
   const [email, setEmail] = useState('');
   const [error, setError] = useState<string | null>(null);
+
+  const styleNameById = (sid: string) => allStyles.find(st => st.id === sid)?.name || sid;
+  const otherStyleInstructors = instructors
+    .filter(i => i.active !== false && !(i.styleIds || []).includes(style.id))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const searchTerm = existingSearch.trim().toLowerCase();
+  const filteredOtherInstructors = otherStyleInstructors.filter(inst => {
+    if (!searchTerm) return true;
+    if (inst.name.toLowerCase().includes(searchTerm)) return true;
+    return (inst.styleIds || []).some(sid => styleNameById(sid).toLowerCase().includes(searchTerm));
+  });
+
+  const typedKey = normalizeInstructorName(name);
+  const matchedExisting = typedKey
+    ? instructors.find(i => i.active !== false && normalizeInstructorName(i.name) === typedKey) || null
+    : null;
+  const matchedStyles = matchedExisting
+    ? (matchedExisting.styleIds || []).map(styleNameById)
+    : [];
+  const alreadyTeachesStyle = matchedExisting
+    ? (matchedExisting.styleIds || []).includes(style.id)
+    : false;
+
+  const resetAddForm = () => {
+    setName('');
+    setContact('');
+    setEmail('');
+    setError(null);
+    setShowAdd(false);
+  };
+
+  const applyInstructorSuccess = async (updated: Instructor) => {
+    queryClient.setQueryData<Instructor[]>(['instructors'], (prev) =>
+      upsertInstructorInList(prev, updated)
+    );
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['instructors'] }),
+      queryClient.invalidateQueries({ queryKey: ['bootstrap'] })
+    ]);
+    if (!selected.includes(updated.id)) {
+      onToggle(updated.id);
+    }
+    setStatusNote(`Added ${style.name} to ${updated.name} and selected.`);
+    setShowExisting(false);
+    setExistingSearch('');
+    resetAddForm();
+  };
+
+  const addExistingStyle = useMutation({
+    mutationFn: async (inst: Instructor) =>
+      (await call<Instructor>('instructors.addStyle', { id: inst.id, styleId: style.id })).data,
+    onSuccess: applyInstructorSuccess,
+    onError: (err) => setError(errorMessage(err))
+  });
 
   const createInstructor = useMutation({
     mutationFn: async () => {
@@ -449,21 +519,7 @@ const InstructorPicker: React.FC<InstructorPickerProps> = ({ style, instructors,
       });
       return res.data;
     },
-    onSuccess: async (newInst) => {
-      // Optimistically add to instructors cache
-      queryClient.setQueryData<Instructor[]>(['instructors'], (prev) =>
-        prev ? [...prev, newInst] : [newInst]
-      );
-      await queryClient.invalidateQueries({ queryKey: ['instructors'] });
-      setName('');
-      setContact('');
-      setEmail('');
-      setError(null);
-      setShowAdd(false);
-      if (!selected.includes(newInst.id)) {
-        onToggle(newInst.id);
-      }
-    },
+    onSuccess: applyInstructorSuccess,
     onError: (err) => setError(errorMessage(err))
   });
 
@@ -507,22 +563,140 @@ const InstructorPicker: React.FC<InstructorPickerProps> = ({ style, instructors,
         </div>
       )}
 
-      {/* Action buttons: Add New Instructor & Reload */}
+      {/* Action buttons: Add Existing Instructor, Add New Instructor & Reload */}
       <div className="flex flex-wrap items-center gap-2 pt-1">
+        {otherStyleInstructors.length > 0 && (
+          <PixelButton
+            type="button"
+            size="sm"
+            variant="secondary"
+            data-testid={`toggle-existing-inst-${style.id}`}
+            className="gap-1.5"
+            onClick={() => {
+              setShowExisting(v => !v);
+              setShowAdd(false);
+              setError(null);
+              setStatusNote(null);
+            }}
+          >
+            <PixelPlusUserIcon className="w-4 h-4 shrink-0" />
+            <span>
+              {showExisting
+                ? '✕ CLOSE EXISTING'
+                : `+ EXISTING INSTRUCTOR (${otherStyleInstructors.length})`}
+            </span>
+          </PixelButton>
+        )}
         <PixelButton
+          type="button"
           size="sm"
           variant="secondary"
           onClick={() => {
             setShowAdd(v => !v);
+            setShowExisting(false);
             setError(null);
+            setStatusNote(null);
           }}
         >
           {showAdd ? '✕ CLOSE' : '+ NEW INSTRUCTOR'}
         </PixelButton>
-        <PixelButton size="sm" variant="ghost" onClick={onReload}>
+        <PixelButton type="button" size="sm" variant="ghost" onClick={onReload}>
           ↻ RELOAD INSTRUCTORS
         </PixelButton>
       </div>
+
+      {statusNote && (
+        <p
+          role="status"
+          className="font-body text-[14px] font-bold text-[var(--neon-green)] bg-[var(--night-2)] border-2 border-[var(--neon-green)] px-2.5 py-2"
+        >
+          ✓ {statusNote}
+        </p>
+      )}
+
+      {/* Inline Cross-Style Existing Instructor Panel */}
+      {showExisting && otherStyleInstructors.length > 0 && (
+        <div
+          data-testid={`existing-inst-panel-${style.id}`}
+          className="border-2 border-[var(--neon-cyan)] bg-[var(--night-2)] p-3 space-y-2.5 mt-2 shadow-[2px_2px_0_var(--outline)]"
+        >
+          <div className="space-y-1">
+            <p className="font-display text-[11px] text-[var(--neon-cyan)] uppercase font-bold tracking-wider">
+              ADD EXISTING INSTRUCTOR TO {style.name.toUpperCase()}
+            </p>
+            <p className="font-body text-[13px] text-[var(--text-2)]">
+              Selecting an instructor below automatically adds {style.name} to their profile and selects them for this event.
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <PixelSearchIcon className="w-4 h-4 text-[var(--neon-cyan)] shrink-0" />
+            <input
+              type="text"
+              aria-label={`Search existing instructors for ${style.name}`}
+              placeholder="Search instructor name..."
+              value={existingSearch}
+              onChange={e => setExistingSearch(e.target.value)}
+              className="w-full min-h-[44px] px-2.5 border-2 border-[var(--outline)] bg-[var(--night-1)] font-body text-[14px] text-[var(--text-1)] placeholder:text-[var(--text-3)] focus:border-[var(--neon-gold)]"
+            />
+          </div>
+
+          {filteredOtherInstructors.length === 0 ? (
+            <p className="font-body text-[14px] text-[var(--text-2)]">
+              No existing instructors match “{existingSearch.trim()}”.
+            </p>
+          ) : (
+            <div className="space-y-1.5">
+              {filteredOtherInstructors.map(inst => (
+                <div
+                  key={inst.id}
+                  className="flex flex-wrap items-center justify-between gap-2 p-2.5 border-2 border-[var(--outline)] bg-[var(--night-1)]"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <p className="font-body text-[15px] font-bold text-[var(--text-1)] break-words">
+                      {inst.name}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {(inst.styleIds || []).length > 0 ? (
+                        (inst.styleIds || []).map(sid => (
+                          <span
+                            key={sid}
+                            className="text-[10px] font-display px-1.5 py-0.5 border border-[var(--outline)] bg-[var(--night-2)] text-[var(--neon-cyan)]"
+                          >
+                            {styleNameById(sid)}
+                          </span>
+                        ))
+                      ) : (
+                        <span className="text-[10px] font-mono text-[var(--text-3)]">
+                          No styles assigned
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <PixelButton
+                    type="button"
+                    size="sm"
+                    variant="primary"
+                    data-testid={`add-existing-inst-${style.id}-${inst.id}`}
+                    disabled={addExistingStyle.isPending}
+                    onClick={() => addExistingStyle.mutate(inst)}
+                  >
+                    {addExistingStyle.isPending && addExistingStyle.variables?.id === inst.id
+                      ? 'ADDING…'
+                      : '+ ADD & SELECT'}
+                  </PixelButton>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {error && (
+            <p role="alert" className="font-body text-[13px] text-[var(--neon-red)] font-bold">
+              {error}
+            </p>
+          )}
+        </div>
+      )}
 
       {/* Inline Add Instructor Form */}
       {showAdd && (
@@ -542,8 +716,57 @@ const InstructorPicker: React.FC<InstructorPickerProps> = ({ style, instructors,
                 placeholder="e.g. Alex Tan"
                 value={name}
                 onChange={e => setName(e.target.value)}
-                className="w-full min-h-[38px] px-2.5 border-2 border-[var(--outline)] bg-[var(--night-1)] font-body text-[14px] text-[var(--text-1)] placeholder:text-[var(--text-3)] focus:border-[var(--neon-gold)]"
+                className="w-full min-h-[44px] px-2.5 border-2 border-[var(--outline)] bg-[var(--night-1)] font-body text-[14px] text-[var(--text-1)] placeholder:text-[var(--text-3)] focus:border-[var(--neon-gold)]"
               />
+              {matchedExisting && (
+                <div
+                  role="status"
+                  data-testid={`existing-match-hint-${style.id}`}
+                  className="mt-2 border-2 border-[var(--neon-gold)] bg-[var(--night-1)] p-2.5 space-y-2"
+                >
+                  {alreadyTeachesStyle ? (
+                    <>
+                      <p className="font-body text-[13px] font-bold text-[var(--neon-gold)]">
+                        {matchedExisting.name} already teaches {style.name}.
+                      </p>
+                      <PixelButton
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        className="max-w-full whitespace-normal leading-snug"
+                        onClick={() => {
+                          if (!selected.includes(matchedExisting.id)) {
+                            onToggle(matchedExisting.id);
+                          }
+                          resetAddForm();
+                          setStatusNote(`Selected ${matchedExisting.name}.`);
+                        }}
+                      >
+                        SELECT {matchedExisting.name.toUpperCase()}
+                      </PixelButton>
+                    </>
+                  ) : (
+                    <>
+                      <p className="font-body text-[13px] font-bold text-[var(--neon-gold)]">
+                        Existing instructor detected: {matchedExisting.name}
+                        {matchedStyles.length > 0 ? ` (${matchedStyles.join(', ')})` : ''}. Saving will add {style.name} to their profile instead of creating a duplicate.
+                      </p>
+                      <PixelButton
+                        type="button"
+                        size="sm"
+                        variant="primary"
+                        className="max-w-full whitespace-normal leading-snug"
+                        disabled={addExistingStyle.isPending}
+                        onClick={() => addExistingStyle.mutate(matchedExisting)}
+                      >
+                        {addExistingStyle.isPending
+                          ? 'ADDING…'
+                          : `ADD ${style.name.toUpperCase()} TO ${matchedExisting.name.toUpperCase()}`}
+                      </PixelButton>
+                    </>
+                  )}
+                </div>
+              )}
             </div>
 
             <div>
@@ -556,7 +779,7 @@ const InstructorPicker: React.FC<InstructorPickerProps> = ({ style, instructors,
                 placeholder="e.g. +60123456789"
                 value={contact}
                 onChange={e => setContact(e.target.value)}
-                className="w-full min-h-[38px] px-2.5 border-2 border-[var(--outline)] bg-[var(--night-1)] font-mono text-[14px] text-[var(--text-1)] placeholder:text-[var(--text-3)] focus:border-[var(--neon-gold)]"
+                className="w-full min-h-[44px] px-2.5 border-2 border-[var(--outline)] bg-[var(--night-1)] font-mono text-[14px] text-[var(--text-1)] placeholder:text-[var(--text-3)] focus:border-[var(--neon-gold)]"
               />
             </div>
 
@@ -570,21 +793,22 @@ const InstructorPicker: React.FC<InstructorPickerProps> = ({ style, instructors,
                 placeholder="e.g. alex@example.com"
                 value={email}
                 onChange={e => setEmail(e.target.value)}
-                className="w-full min-h-[38px] px-2.5 border-2 border-[var(--outline)] bg-[var(--night-1)] font-body text-[14px] text-[var(--text-1)] placeholder:text-[var(--text-3)] focus:border-[var(--neon-gold)]"
+                className="w-full min-h-[44px] px-2.5 border-2 border-[var(--outline)] bg-[var(--night-1)] font-body text-[14px] text-[var(--text-1)] placeholder:text-[var(--text-3)] focus:border-[var(--neon-gold)]"
               />
             </div>
 
             {error && (
-              <p role="alert" className="font-body text-xs text-[var(--neon-red)] font-bold">
-                ⚠ {error}
+              <p role="alert" className="font-body text-[13px] text-[var(--neon-red)] font-bold">
+                {error}
               </p>
             )}
 
             <div className="flex justify-end gap-2 pt-1 border-t border-[var(--outline)]">
-              <PixelButton size="sm" variant="ghost" onClick={() => setShowAdd(false)}>
+              <PixelButton type="button" size="sm" variant="ghost" onClick={() => setShowAdd(false)}>
                 CANCEL
               </PixelButton>
               <PixelButton
+                type="button"
                 size="sm"
                 variant="primary"
                 disabled={!name.trim() || !contact.trim() || createInstructor.isPending}

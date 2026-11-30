@@ -175,8 +175,21 @@ export function flattenSchedule(d: EventDraft): (ScheduledClass & { styleId: str
   return d.styleIds.flatMap(styleId => (d.schedule[styleId] || []).map(c => ({ ...c, styleId })));
 }
 
+/** Normalizes an instructor (or entity) name for case- and space-insensitive matching. */
+export function normalizeInstructorName(name: string): string {
+  return String(name ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+/** Upserts an instructor record into a list by id without duplicating entries. */
+export function upsertInstructorInList(prev: Instructor[] | undefined, item: Instructor): Instructor[] {
+  if (!prev) return [item];
+  return prev.some(i => i.id === item.id)
+    ? prev.map(i => (i.id === item.id ? item : i))
+    : [...prev, item];
+}
+
 function nameKey(name: string): string {
-  return String(name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  return normalizeInstructorName(name);
 }
 
 /** Same "unique ignoring case and spaces" rule the server applies. */

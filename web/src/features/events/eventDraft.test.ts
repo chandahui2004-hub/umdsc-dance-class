@@ -3,7 +3,7 @@ import type { ClassSession, EventItem, Instructor } from '@umdsc/shared';
 import {
   emptyDraft, draftFromEvent, pruneSchedule, localNameClash,
   instructorsForStyle, setStyleInstructors, missingInstructorStyle, effectiveInstructorId,
-  stylesWithoutClasses
+  stylesWithoutClasses, normalizeInstructorName, upsertInstructorInList
 } from './eventDraft';
 
 const cls = (seq: number, date: string) => ({ seq, date, start: '20:00', end: '22:00' });
@@ -224,5 +224,21 @@ describe('eventDraft', () => {
       }
     };
     expect(stylesWithoutClasses(fullDraft)).toEqual([]);
+  });
+
+  it('normalizeInstructorName trims, lowercases, and collapses internal whitespace', () => {
+    expect(normalizeInstructorName('  Haydrien   Chin  ')).toBe('haydrien chin');
+    expect(normalizeInstructorName('CARMEN\t\nLOH')).toBe('carmen loh');
+    expect(normalizeInstructorName('')).toBe('');
+  });
+
+  it('upsertInstructorInList replaces by id when present and appends when new', () => {
+    const instA = { id: 'i1', name: 'Haydrien Chin', styleIds: ['st-latin'] } as Instructor;
+    const instB = { id: 'i2', name: 'Carmen Loh', styleIds: ['st-pop'] } as Instructor;
+    const instAUpdated = { id: 'i1', name: 'Haydrien Chin', styleIds: ['st-latin', 'st-samba'] } as Instructor;
+
+    expect(upsertInstructorInList(undefined, instA)).toEqual([instA]);
+    expect(upsertInstructorInList([instA], instB)).toEqual([instA, instB]);
+    expect(upsertInstructorInList([instA, instB], instAUpdated)).toEqual([instAUpdated, instB]);
   });
 });

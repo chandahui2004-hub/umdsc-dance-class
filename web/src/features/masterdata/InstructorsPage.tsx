@@ -23,6 +23,7 @@ import type { DanceStyle, Instructor, InstructorPhoto } from '@umdsc/shared';
 import { useEvents } from '../events/useCurrentEvent';
 import { useOverlayOpen } from '../../app/useOverlayOpen';
 import { getInstructorColor } from '../../theme/colors';
+import { normalizeInstructorName, upsertInstructorInList } from '../events/eventDraft';
 
 export const InstructorsPage: React.FC = () => {
   const queryClient = useQueryClient();
@@ -82,6 +83,14 @@ export const InstructorsPage: React.FC = () => {
   // Only active styles count: a deactivated (or unknown) style id an instructor still carries is never shown or sent.
   const isActiveStyle = (id: string) => styles.some((s) => s.id === id && s.active !== false);
   const activeStyleIds = styleIds.filter(isActiveStyle);
+
+  const typedNameKey = isCreating ? normalizeInstructorName(name) : '';
+  const matchedExisting = typedNameKey
+    ? instructors.find((i) => i.active !== false && normalizeInstructorName(i.name) === typedNameKey) || null
+    : null;
+  const existingStyleNames = matchedExisting
+    ? (matchedExisting.styleIds || []).filter(isActiveStyle).map(styleName).join(', ')
+    : '';
 
   const toggleStyle = (id: string) =>
     setStyleIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -350,14 +359,19 @@ export const InstructorsPage: React.FC = () => {
       };
 
       if (isCreating) {
-        return await api.post('instructors.create', payload, { opId: newOpId() });
+        return await api.post<Instructor>('instructors.create', payload, { opId: newOpId() });
       } else if (editingInstructor) {
         payload.id = editingInstructor.id;
         payload.version = editingInstructor.version;
-        return await api.post('instructors.update', payload, { opId: newOpId() });
+        return await api.post<Instructor>('instructors.update', payload, { opId: newOpId() });
       }
     },
-    onSuccess: async () => {
+    onSuccess: async (res) => {
+      if (res?.data && (res.data as Instructor).id) {
+        queryClient.setQueryData<Instructor[]>(['instructors'], (prev) =>
+          upsertInstructorInList(prev, res.data as Instructor)
+        );
+      }
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['instructors'] }),
         queryClient.invalidateQueries({ queryKey: ['bootstrap'] })
@@ -554,6 +568,17 @@ export const InstructorsPage: React.FC = () => {
                 />
               </Field>
 
+              {isCreating && matchedExisting && (
+                <div
+                  role="status"
+                  data-testid="instructor-duplicate-hint"
+                  className="border-2 border-[var(--neon-gold)] bg-[var(--night-2)] p-3 font-body text-[14px] text-[var(--neon-gold)]"
+                >
+                  Existing instructor detected: <strong>{matchedExisting.name}</strong>
+                  {existingStyleNames ? ` (${existingStyleNames})` : ''}. Saving will merge the newly selected dance style(s) into their existing profile instead of creating a duplicate.
+                </div>
+              )}
+
               <Field label="Contact (Phone / WhatsApp)">
                 <input
                   id="instructor-contact"
@@ -696,7 +721,7 @@ export const InstructorsPage: React.FC = () => {
                       placeholder="Paste image URL or Google Drive link..."
                       value={photoUrlInput}
                       onChange={(e) => setPhotoUrlInput(e.target.value)}
-                      className="px-well flex-1 min-h-[38px] px-2 font-mono text-[13px]"
+                      className="px-well flex-1 min-h-[44px] px-2 font-mono text-[13px]"
                     />
                     <PixelButton
                       size="sm"
@@ -814,7 +839,11 @@ export const InstructorsPage: React.FC = () => {
                   disabled={saveMutation.isPending || !name.trim() || activeStyleIds.length === 0}
                   onClick={() => saveMutation.mutate()}
                 >
-                  {saveMutation.isPending ? 'SAVING...' : 'SAVE INSTRUCTOR'}
+                  {saveMutation.isPending
+                    ? 'SAVING...'
+                    : isCreating && matchedExisting
+                    ? 'MERGE & ADD STYLES'
+                    : 'SAVE INSTRUCTOR'}
                 </PixelButton>
                 {editingInstructor && (
                   <PixelButton
