@@ -1,7 +1,8 @@
-import { EventItem } from '@umdsc/shared';
+import { EventItem, Instructor, InstructorPhoto } from '@umdsc/shared';
 import { Ctx } from '../ports';
 import { withScriptLock } from '../db/lock';
 import { AppError } from '../errors';
+import { logAudit } from '../logic/audit';
 
 const PROP_KEY = 'STYLE_INSTRUCTORS_V1';
 const CACHE_KEY = 'mig:si1';
@@ -100,6 +101,239 @@ export function ensureStyleInstructors(ctx: Ctx): boolean {
 /** Comparison key for style names and aliases: trimmed, lower-case, runs of whitespace collapsed. */
 export function styleKey(s: string): string {
   return String(s ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+/** Comparison key for instructor names: trimmed, lower-case, runs of whitespace collapsed. */
+export function instructorNameKey(name: string): string {
+  return String(name ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function parseStyleColorsMap(rawObj?: Record<string, string>, rawJson?: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  let parsedJson: unknown;
+  if (rawJson) {
+    try {
+      parsedJson = JSON.parse(rawJson);
+    } catch {
+      // Ignore malformed styleColorsJson
+    }
+  }
+  for (const src of [parsedJson, rawObj]) {
+    if (!src || typeof src !== 'object' || Array.isArray(src)) continue;
+    for (const [k, v] of Object.entries(src as Record<string, unknown>)) {
+      if (typeof v === 'string' && v.trim()) out[k] = v.trim();
+    }
+  }
+  return out;
+}
+
+function parsePhotosList(rawList?: InstructorPhoto[], rawJson?: string): InstructorPhoto[] {
+  if (Array.isArray(rawList) && rawList.length > 0) return rawList;
+  if (!rawJson) return [];
+  try {
+    const parsed = JSON.parse(rawJson);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function mergeUniqueStrings(first: string[] = [], second: string[] = []): string[] {
+  const out: string[] = [];
+  for (const raw of [...first, ...second]) {
+    const val = typeof raw === 'string' ? raw.trim() : '';
+    if (val && !out.includes(val)) out.push(val);
+  }
+  return out;
+}
+
+/**
+ * Merges incoming instructor metadata onto an existing instructor record.
+ * Existing non-empty fields take priority, except when existing contact lacks '@' and incoming includes an email.
+ */
+export function mergeInstructorMetadata(
+  existing: Partial<Instructor>,
+  incoming: Partial<Instructor>
+): Partial<Instructor> {
+  const styleIds = mergeUniqueStrings(existing.styleIds, incoming.styleIds);
+  const existingColors = parseStyleColorsMap(existing.styleColors, existing.styleColorsJson);
+  const incomingColors = parseStyleColorsMap(incoming.styleColors, incoming.styleColorsJson);
+  const styleColors = { ...incomingColors, ...existingColors };
+  const styleColorsJson = JSON.stringify(styleColors);
+
+  const existingContact = String(existing.contact ?? '').trim();
+  const incomingContact = String(incoming.contact ?? '').trim();
+  let contact = existingContact || incomingContact;
+  if (existingContact && !existingContact.includes('@') && incomingContact.includes('@')) {
+    contact = incomingContact;
+  }
+
+  const color = String(existing.color ?? '').trim() || String(incoming.color ?? '').trim();
+
+  const mergedPhotos: InstructorPhoto[] = [];
+  const seenUrls = new Set<string>();
+  for (const photo of [
+    ...parsePhotosList(existing.photos, existing.photosJson),
+    ...parsePhotosList(incoming.photos, incoming.photosJson)
+  ]) {
+    const url = typeof photo?.url === 'string' ? photo.url.trim() : '';
+    if (!url || seenUrls.has(url)) continue;
+    seenUrls.add(url);
+    mergedPhotos.push({ ...photo, url });
+  }
+
+  const existingPhotoUrl = String(existing.photoUrl ?? '').trim();
+  const incomingPhotoUrl = String(incoming.photoUrl ?? '').trim();
+  const activeMergedUrl = mergedPhotos.find(p => p.active && p.url)?.url || mergedPhotos[0]?.url || '';
+  const photoUrl = existingPhotoUrl || activeMergedUrl || incomingPhotoUrl;
+  const photosJson = JSON.stringify(mergedPhotos);
+
+  const result: Partial<Instructor> = {
+    styleIds,
+    styleColors,
+    styleColorsJson,
+    contact,
+    color,
+    photoUrl,
+    photosJson
+  };
+  const existingName = String(existing.name ?? '').trim();
+  const incomingName = String(incoming.name ?? '').trim();
+  if (!existingName && incomingName) {
+    result.name = incomingName;
+  }
+  return result;
+}
+
+function groupDuplicateInstructors(rows: Instructor[]): Instructor[][] {
+  const groups = new Map<string, Instructor[]>();
+  for (const inst of rows) {
+    const key = instructorNameKey(inst.name);
+    if (!key) continue;
+    const list = groups.get(key) || [];
+    list.push(inst);
+    groups.set(key, list);
+  }
+  return Array.from(groups.values()).filter(g => g.length > 1);
+}
+
+function remapInstructorReferences(
+  ctx: Ctx,
+  canonicalId: string,
+  dupIds: Set<string>,
+  actor: string,
+  now: Date
+): void {
+  const eventsToUpdate = ctx.db.events.find(e =>
+    Object.values(e.styleInstructors || {}).some(list => Array.isArray(list) && list.some(id => dupIds.has(id)))
+  );
+  for (const ev of eventsToUpdate) {
+    const nextLists: Record<string, string[]> = {};
+    for (const [styleId, ids] of Object.entries(ev.styleInstructors || {})) {
+      const mapped: string[] = [];
+      for (const id of ids) {
+        const targetId = dupIds.has(id) ? canonicalId : id;
+        if (targetId && !mapped.includes(targetId)) mapped.push(targetId);
+      }
+      nextLists[styleId] = mapped;
+    }
+    ctx.db.events.update(ev.id, ev.version, { styleInstructors: nextLists }, actor, now, { keepVersion: true });
+  }
+
+  for (const ses of ctx.db.sessions.find(s => s.active && dupIds.has(s.instructorId))) {
+    ctx.db.sessions.update(ses.id, ses.version, { instructorId: canonicalId }, actor, now);
+  }
+
+  for (const style of ctx.db.styles.find(s => s.active && dupIds.has(s.defaultInstructorId))) {
+    ctx.db.styles.update(style.id, style.version, { defaultInstructorId: canonicalId }, actor, now);
+  }
+}
+
+/**
+ * Merges active instructors that share a normalized name, remaps event/session/style references
+ * to the canonical record before deactivating duplicates, and bumps DATA_VERSION when changed.
+ * Fast-paths with zero locks and zero writes when all active instructor names are unique.
+ */
+export function deduplicateInstructors(
+  ctx: Ctx,
+  actor = 'system',
+  opts?: { alreadyLocked?: boolean }
+): { mergedGroups: number; deactivatedIds: string[] } {
+  if (groupDuplicateInstructors(ctx.db.instructors.find(i => i.active)).length === 0) {
+    return { mergedGroups: 0, deactivatedIds: [] };
+  }
+
+  const runMerge = (): { mergedGroups: number; deactivatedIds: string[] } => {
+    ctx.db.instructors.reload();
+    const dupGroups = groupDuplicateInstructors(ctx.db.instructors.find(i => i.active));
+    if (dupGroups.length === 0) {
+      return { mergedGroups: 0, deactivatedIds: [] };
+    }
+
+    ctx.db.styles.reload();
+    ctx.db.events.reload();
+    ctx.db.sessions.reload();
+
+    const now = ctx.now();
+    const activeStyles = new Set(ctx.db.styles.find(s => s.active).map(s => s.id));
+    const deactivatedIds: string[] = [];
+    let mergedGroups = 0;
+
+    for (const group of dupGroups) {
+      const canonical = group.find(i => Boolean(String(i.photoUrl || '').trim())) || group[0];
+      const dups = group.filter(i => i.id !== canonical.id);
+      if (dups.length === 0) continue;
+
+      let merged: Partial<Instructor> = { ...canonical };
+      for (const dup of dups) {
+        merged = { ...merged, ...mergeInstructorMetadata(merged, dup) };
+      }
+
+      const rawStyleIds = merged.styleIds || [];
+      const activeStyleIds = rawStyleIds.filter(id => activeStyles.has(id));
+      const finalStyleIds = activeStyleIds.length > 0 ? activeStyleIds : rawStyleIds;
+
+      ctx.db.instructors.update(
+        canonical.id,
+        canonical.version,
+        {
+          styleIds: finalStyleIds,
+          styleColors: merged.styleColors,
+          styleColorsJson: merged.styleColorsJson,
+          contact: merged.contact,
+          color: merged.color,
+          photoUrl: merged.photoUrl,
+          photosJson: merged.photosJson
+        },
+        actor,
+        now
+      );
+
+      const dupIds = new Set(dups.map(d => d.id));
+      remapInstructorReferences(ctx, canonical.id, dupIds, actor, now);
+
+      for (const dup of dups) {
+        ctx.db.instructors.deactivate(dup.id, dup.version, actor, now);
+        deactivatedIds.push(dup.id);
+      }
+
+      logAudit(
+        ctx,
+        actor,
+        'instructors.deduplicated',
+        canonical.name,
+        `Merged ${dups.map(d => d.id).join(', ')} into ${canonical.id}`
+      );
+      mergedGroups++;
+    }
+
+    if (mergedGroups > 0) {
+      ctx.props.set('DATA_VERSION', String(Number(ctx.props.get('DATA_VERSION') || 1) + 1));
+    }
+    return { mergedGroups, deactivatedIds };
+  };
+
+  return opts?.alreadyLocked ? runMerge() : withScriptLock(ctx.lock, runMerge, 10000);
 }
 
 /**

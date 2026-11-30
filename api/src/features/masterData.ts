@@ -4,7 +4,14 @@ import { Table } from '../db/table';
 import { logAudit } from '../logic/audit';
 import { validateLink } from '../logic/linkValidation';
 import { PermissionCode, extractDriveId } from '@umdsc/shared';
-import { assertUniqueStyle, assertInstructorStyles, removeInstructorFromEvents } from './styleInstructors';
+import {
+  assertUniqueStyle,
+  assertInstructorStyles,
+  removeInstructorFromEvents,
+  instructorNameKey,
+  mergeInstructorMetadata,
+  deduplicateInstructors
+} from './styleInstructors';
 
 export function crudRoutes<T extends { id: string; version: number; active: boolean }>(opts: {
   prefix: string;
@@ -297,12 +304,151 @@ export function getMasterDataRoutes(): Record<string, Route> {
     }
   };
 
+  const processInstructorPayload = (ctx: any, payload: any, isUpdate: boolean, existing?: any) => {
+    if (isUpdate && existing && payload.name !== undefined) {
+      const trimmed = String(payload.name ?? '').trim();
+      if (!trimmed) {
+        throw new AppError('VALIDATION', 'Instructor name is required');
+      }
+      const nameKey = instructorNameKey(trimmed);
+      const collision = ctx.db.instructors.find(
+        (i: any) => i.active && i.id !== existing.id && instructorNameKey(i.name) === nameKey
+      )[0];
+      if (collision) {
+        throw new AppError('VALIDATION', `An instructor named "${trimmed}" already exists.`);
+      }
+      payload.name = trimmed;
+    }
+
+    if (!isUpdate || payload.styleIds !== undefined) {
+      payload.styleIds = assertInstructorStyles(ctx, payload.styleIds, isUpdate ? existing?.styleIds || [] : []);
+    }
+
+    if (payload.styleColors !== undefined) {
+      if (typeof payload.styleColors === 'object' && payload.styleColors !== null) {
+        payload.styleColorsJson = JSON.stringify(payload.styleColors);
+      } else if (typeof payload.styleColors === 'string') {
+        payload.styleColorsJson = payload.styleColors;
+      }
+    }
+
+    const folderId = getInstructorPhotosFolder(ctx);
+
+    // Handle removed photos in update: Delete removed files from Google Drive
+    if (isUpdate && existing && existing.photosJson && payload.photosJson) {
+      try {
+        const oldList: any[] = JSON.parse(existing.photosJson);
+        const newList: any[] = JSON.parse(payload.photosJson);
+        const newUrls = new Set(newList.map(p => p.url));
+        for (const oldP of oldList) {
+          if (oldP && oldP.url && !newUrls.has(oldP.url)) {
+            const res = extractDriveId(oldP.url);
+            if (res && res.id) {
+              try {
+                ctx.drive.deleteFile(res.id);
+              } catch (err) {
+                console.error('Failed to delete removed photo from Drive:', err);
+              }
+            }
+          }
+        }
+      } catch {}
+    }
+
+    // Map to upload base64 images into Drive with clean human names
+    const uploadBase64ToDrive = (base64Data: string, prefixName: string): string | null => {
+      if (!base64Data || typeof base64Data !== 'string' || !base64Data.startsWith('data:image/')) {
+        return null;
+      }
+      if (!folderId) return null;
+
+      const match = base64Data.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,/);
+      const mime = match ? match[1] : 'image/jpeg';
+      const ext = mime.includes('webp') ? 'webp' : mime.includes('png') ? 'png' : 'jpg';
+      const cleanName = (prefixName || 'Instructor').trim();
+
+      // Sequence number based on existing files in folder
+      let seq = 1;
+      try {
+        const existingFiles = ctx.drive.listFilesRecursive(folderId);
+        const matching = existingFiles.filter((f: any) =>
+          f.name.toLowerCase().replace(/[^a-z0-9]/g, '').includes(cleanName.toLowerCase().replace(/[^a-z0-9]/g, ''))
+        );
+        seq = matching.length + 1;
+      } catch {}
+
+      const fileName = `${cleanName} - Photo ${seq}.${ext}`;
+      const uploaded = ctx.drive.createFileFromBase64(folderId, fileName, mime, base64Data);
+      try { ctx.drive.setAnyoneReader(uploaded.id); } catch {}
+      return uploaded.url;
+    };
+
+    // 1. Process photosJson (gallery array)
+    if (payload.photosJson && typeof payload.photosJson === 'string') {
+      try {
+        const list = JSON.parse(payload.photosJson);
+        if (Array.isArray(list)) {
+          let modified = false;
+          for (const p of list) {
+            if (p && typeof p.url === 'string' && p.url.startsWith('data:image/')) {
+              const uploadedUrl = uploadBase64ToDrive(p.url, payload.name || 'Instructor');
+              if (uploadedUrl) {
+                p.url = uploadedUrl;
+                modified = true;
+              }
+            }
+          }
+          if (modified) {
+            payload.photosJson = JSON.stringify(list);
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    // 2. Process photoUrl (single URL)
+    if (payload.photoUrl && typeof payload.photoUrl === 'string' && payload.photoUrl.startsWith('data:image/')) {
+      let matched = false;
+      try {
+        const list = JSON.parse(payload.photosJson || '[]');
+        const activePhoto = list.find((p: any) => p.active) || list[0];
+        if (activePhoto && activePhoto.url && !activePhoto.url.startsWith('data:image/')) {
+          payload.photoUrl = activePhoto.url;
+          matched = true;
+        }
+      } catch {}
+
+      if (!matched) {
+        const uploadedUrl = uploadBase64ToDrive(payload.photoUrl, payload.name || 'Instructor');
+        if (uploadedUrl) {
+          payload.photoUrl = uploadedUrl;
+        }
+      }
+    }
+
+    // Ensure length never exceeds safe limits
+    if (payload.photoUrl && typeof payload.photoUrl === 'string' && payload.photoUrl.length > 48000) {
+      payload.photoUrl = payload.photoUrl.slice(0, 48000);
+    }
+    if (payload.photosJson && typeof payload.photosJson === 'string' && payload.photosJson.length > 48000) {
+      payload.photosJson = '[]';
+    }
+
+    return payload;
+  };
+
   const instructorsRoutes = crudRoutes({
     prefix: 'instructors',
     getTable: (ctx) => ctx.db.instructors,
     perm: 'instructors.edit',
     listPerm: 'public',
     onList: (ctx) => {
+      try {
+        deduplicateInstructors(ctx, 'system_auto_dedup');
+      } catch {
+        // Never break public instructor listing if lock is held.
+      }
       // The Drive scan takes seconds and this list is public and on many pages; photos
       // added on the website are saved directly, so only files dropped into Drive wait.
       if (ctx.cache.get('instructors:photoSync') !== null) return;
@@ -408,125 +554,94 @@ export function getMasterDataRoutes(): Record<string, Route> {
         console.error('onList instructors error:', e);
       }
     },
-    processPayload: (ctx, payload, isUpdate, existing) => {
-      if (!isUpdate || payload.styleIds !== undefined) {
-        payload.styleIds = assertInstructorStyles(ctx, payload.styleIds, isUpdate ? existing?.styleIds || [] : []);
-      }
-
-      if (payload.styleColors !== undefined) {
-        if (typeof payload.styleColors === 'object' && payload.styleColors !== null) {
-          payload.styleColorsJson = JSON.stringify(payload.styleColors);
-        } else if (typeof payload.styleColors === 'string') {
-          payload.styleColorsJson = payload.styleColors;
-        }
-      }
-
-      const folderId = getInstructorPhotosFolder(ctx);
-
-      // Handle removed photos in update: Delete removed files from Google Drive
-      if (isUpdate && existing && existing.photosJson && payload.photosJson) {
-        try {
-          const oldList: any[] = JSON.parse(existing.photosJson);
-          const newList: any[] = JSON.parse(payload.photosJson);
-          const newUrls = new Set(newList.map(p => p.url));
-          for (const oldP of oldList) {
-            if (oldP && oldP.url && !newUrls.has(oldP.url)) {
-              const res = extractDriveId(oldP.url);
-              if (res && res.id) {
-                try {
-                  ctx.drive.deleteFile(res.id);
-                } catch (err) {
-                  console.error('Failed to delete removed photo from Drive:', err);
-                }
-              }
-            }
-          }
-        } catch {}
-      }
-
-      // Map to upload base64 images into Drive with clean human names
-      const uploadBase64ToDrive = (base64Data: string, prefixName: string): string | null => {
-        if (!base64Data || typeof base64Data !== 'string' || !base64Data.startsWith('data:image/')) {
-          return null;
-        }
-        if (!folderId) return null;
-
-        const match = base64Data.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,/);
-        const mime = match ? match[1] : 'image/jpeg';
-        const ext = mime.includes('webp') ? 'webp' : mime.includes('png') ? 'png' : 'jpg';
-        const cleanName = (prefixName || 'Instructor').trim();
-
-        // Sequence number based on existing files in folder
-        let seq = 1;
-        try {
-          const existingFiles = ctx.drive.listFilesRecursive(folderId);
-          const matching = existingFiles.filter(f =>
-            f.name.toLowerCase().replace(/[^a-z0-9]/g, '').includes(cleanName.toLowerCase().replace(/[^a-z0-9]/g, ''))
-          );
-          seq = matching.length + 1;
-        } catch {}
-
-        const fileName = `${cleanName} - Photo ${seq}.${ext}`;
-        const uploaded = ctx.drive.createFileFromBase64(folderId, fileName, mime, base64Data);
-        try { ctx.drive.setAnyoneReader(uploaded.id); } catch {}
-        return uploaded.url;
-      };
-
-      // 1. Process photosJson (gallery array)
-      if (payload.photosJson && typeof payload.photosJson === 'string') {
-        try {
-          const list = JSON.parse(payload.photosJson);
-          if (Array.isArray(list)) {
-            let modified = false;
-            for (const p of list) {
-              if (p && typeof p.url === 'string' && p.url.startsWith('data:image/')) {
-                const uploadedUrl = uploadBase64ToDrive(p.url, payload.name || 'Instructor');
-                if (uploadedUrl) {
-                  p.url = uploadedUrl;
-                  modified = true;
-                }
-              }
-            }
-            if (modified) {
-              payload.photosJson = JSON.stringify(list);
-            }
-          }
-        } catch {
-          // ignore
-        }
-      }
-
-      // 2. Process photoUrl (single URL)
-      if (payload.photoUrl && typeof payload.photoUrl === 'string' && payload.photoUrl.startsWith('data:image/')) {
-        let matched = false;
-        try {
-          const list = JSON.parse(payload.photosJson || '[]');
-          const activePhoto = list.find((p: any) => p.active) || list[0];
-          if (activePhoto && activePhoto.url && !activePhoto.url.startsWith('data:image/')) {
-            payload.photoUrl = activePhoto.url;
-            matched = true;
-          }
-        } catch {}
-
-        if (!matched) {
-          const uploadedUrl = uploadBase64ToDrive(payload.photoUrl, payload.name || 'Instructor');
-          if (uploadedUrl) {
-            payload.photoUrl = uploadedUrl;
-          }
-        }
-      }
-
-      // Ensure length never exceeds safe limits
-      if (payload.photoUrl && typeof payload.photoUrl === 'string' && payload.photoUrl.length > 48000) {
-        payload.photoUrl = payload.photoUrl.slice(0, 48000);
-      }
-      if (payload.photosJson && typeof payload.photosJson === 'string' && payload.photosJson.length > 48000) {
-        payload.photosJson = '[]';
-      }
-
-      return payload;
-    }
+    processPayload: processInstructorPayload
   });
+
+  // Override instructors.create to auto-merge with any existing active instructor matching normalized name.
+  const baseInstructorsCreate = instructorsRoutes['instructors.create'];
+  instructorsRoutes['instructors.create'] = {
+    ...baseInstructorsCreate,
+    handler: (ctx, auth, rawPayload: any) => {
+      const actor = auth?.claims.sub || 'system';
+      const trimmedName = String(rawPayload?.name ?? '').trim();
+      if (!trimmedName) {
+        throw new AppError('VALIDATION', 'Instructor name is required');
+      }
+
+      deduplicateInstructors(ctx, actor, { alreadyLocked: true });
+
+      const targetKey = instructorNameKey(trimmedName);
+      const existing = ctx.db.instructors.find(
+        i => i.active && instructorNameKey(i.name) === targetKey
+      )[0];
+
+      if (existing) {
+        const processed = processInstructorPayload(
+          ctx,
+          { ...rawPayload, name: existing.name || trimmedName },
+          false
+        );
+        const mergedPatch = mergeInstructorMetadata(existing, processed);
+        mergedPatch.styleIds = assertInstructorStyles(
+          ctx,
+          mergedPatch.styleIds,
+          existing.styleIds || []
+        );
+        const updated = ctx.db.instructors.update(
+          existing.id,
+          existing.version,
+          mergedPatch,
+          actor,
+          ctx.now()
+        );
+        logAudit(ctx, actor, 'instructors.mergeOnCreate', updated.name || updated.id, JSON.stringify(updated));
+        return updated;
+      }
+
+      const processed = processInstructorPayload(ctx, { ...rawPayload, name: trimmedName }, false);
+      const inserted = ctx.db.instructors.insert(processed, actor, ctx.now());
+      logAudit(ctx, actor, 'instructors.create', inserted.name || inserted.id, JSON.stringify(inserted));
+      return inserted;
+    }
+  };
+
+  instructorsRoutes['instructors.addStyle'] = {
+    perm: 'instructors.edit',
+    write: true,
+    bumpsData: true,
+    handler: (ctx, auth, rawPayload: any) => {
+      const id = typeof rawPayload?.id === 'string' ? rawPayload.id.trim() : '';
+      const styleId = typeof rawPayload?.styleId === 'string' ? rawPayload.styleId.trim() : '';
+      if (!id || !styleId) {
+        throw new AppError('VALIDATION', 'id and styleId are required');
+      }
+
+      const existing = ctx.db.instructors.find(i => i.active && i.id === id)[0];
+      if (!existing) {
+        throw new AppError('NOT_FOUND', `instructors not found: ${id}`);
+      }
+
+      const nextStyleIds = assertInstructorStyles(
+        ctx,
+        [...(existing.styleIds || []), styleId],
+        existing.styleIds || []
+      );
+      if ((existing.styleIds || []).includes(styleId)) {
+        return existing;
+      }
+
+      const actor = auth?.claims.sub || 'system';
+      const updated = ctx.db.instructors.update(
+        existing.id,
+        existing.version,
+        { styleIds: nextStyleIds },
+        actor,
+        ctx.now()
+      );
+      logAudit(ctx, actor, 'instructors.addStyle', updated.name || updated.id, styleId);
+      return updated;
+    }
+  };
 
   const photoRoutes: Record<string, Route> = {
     'instructors.deletePhoto': {

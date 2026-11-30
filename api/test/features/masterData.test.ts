@@ -706,4 +706,152 @@ describe('Feature: Master Data (Styles & Instructors)', () => {
       expect(ctx.db.sessions.get(cls.id)).toMatchObject({ active: true, instructorId: jane.id });
     });
   });
+
+  describe('instructor deduplication, rename collision guard, and instructors.addStyle', () => {
+    it('instructors.create with matching normalized name merges new style into existing instructor without creating a duplicate', () => {
+      const latin = addStyle('Latin');
+      const samba = addStyle('LATIN (SAMBA)');
+
+      const first = call('instructors.create', {
+        name: 'Haydrien Chin',
+        contact: '012-3456789',
+        color: 'pink',
+        styleColors: { [latin]: '#ff00aa' },
+        styleIds: [latin]
+      });
+      expect(first.ok).toBe(true);
+      const existingId = first.data.id;
+
+      const second = call('instructors.create', {
+        name: '  haydrien   chin ',
+        contact: '019-9999999',
+        color: 'yellow',
+        styleColors: { [samba]: '#ffee00' },
+        styleIds: [samba]
+      });
+      expect(second.ok, JSON.stringify(second)).toBe(true);
+      expect(second.data.id).toBe(existingId);
+      expect(second.data.name).toBe('Haydrien Chin');
+      expect(second.data.styleIds).toEqual([latin, samba]);
+      expect(second.data.contact).toBe('012-3456789');
+      expect(second.data.color).toBe('pink');
+      expect(second.data.styleColors).toEqual({ [latin]: '#ff00aa', [samba]: '#ffee00' });
+
+      const active = ctx.db.instructors.find(i => i.active);
+      expect(active).toHaveLength(1);
+    });
+
+    it('instructors.create enriches contact when existing lacks email and incoming includes email', () => {
+      const latin = addStyle('Latin');
+      const samba = addStyle('LATIN (SAMBA)');
+
+      const first = call('instructors.create', {
+        name: 'Haydrien Chin',
+        contact: '012-3456789',
+        styleIds: [latin]
+      });
+      expect(first.ok).toBe(true);
+
+      const second = call('instructors.create', {
+        name: 'haydrien chin',
+        contact: '012-3456789 / haydrien@example.com',
+        styleIds: [samba]
+      });
+      expect(second.ok).toBe(true);
+      expect(second.data.id).toBe(first.data.id);
+      expect(second.data.contact).toBe('012-3456789 / haydrien@example.com');
+      expect(second.data.styleIds).toEqual([latin, samba]);
+    });
+
+    it('instructors.update rejects renaming an instructor to another active instructor normalized name', () => {
+      const latin = addStyle('Latin');
+      const haydrien = call('instructors.create', { name: 'Haydrien Chin', styleIds: [latin] }).data;
+      const kelvin = call('instructors.create', { name: 'Kelvin', styleIds: [latin] }).data;
+
+      const res = call('instructors.update', {
+        id: kelvin.id,
+        version: kelvin.version,
+        name: '  haydrien   chin '
+      });
+      expect(res.ok).toBe(false);
+      expect(res.error.code).toBe('VALIDATION');
+      expect(res.error.message).toBe('An instructor named "haydrien   chin" already exists.');
+
+      // Self rename (case/spacing normalization) is allowed
+      const selfRes = call('instructors.update', {
+        id: haydrien.id,
+        version: haydrien.version,
+        name: 'Haydrien  Chin'
+      });
+      expect(selfRes.ok).toBe(true);
+      expect(selfRes.data.name).toBe('Haydrien  Chin');
+    });
+
+    it('instructors.addStyle adds an active style without version, is idempotent, and rejects bad styleIds', () => {
+      const latin = addStyle('Latin');
+      const samba = addStyle('LATIN (SAMBA)');
+      const gone = ctx.db.styles.get(addStyle('Inactive Style'))!;
+      ctx.db.styles.deactivate(gone.id, gone.version, 'admin1', ctx.now());
+
+      const haydrien = call('instructors.create', { name: 'Haydrien Chin', styleIds: [latin] }).data;
+
+      const added = call('instructors.addStyle', { id: haydrien.id, styleId: samba });
+      expect(added.ok, JSON.stringify(added)).toBe(true);
+      expect(added.data.styleIds).toEqual([latin, samba]);
+      expect(added.data.version).toBe(haydrien.version + 1);
+
+      // Idempotent if already present (no extra row write / version bump)
+      const again = call('instructors.addStyle', { id: haydrien.id, styleId: samba });
+      expect(again.ok).toBe(true);
+      expect(again.data.styleIds).toEqual([latin, samba]);
+      expect(again.data.version).toBe(added.data.version);
+
+      // Rejects unknown or inactive styles
+      const badStyle = call('instructors.addStyle', { id: haydrien.id, styleId: gone.id });
+      expect(badStyle.ok).toBe(false);
+      expect(badStyle.error.code).toBe('VALIDATION');
+
+      // Rejects missing instructor
+      const missingInst = call('instructors.addStyle', { id: 'ins_missing', styleId: latin });
+      expect(missingInst.ok).toBe(false);
+      expect(missingInst.error.code).toBe('NOT_FOUND');
+    });
+
+    it('instructors.list automatically merges pre-existing duplicate rows even if photoSync cache is warm', () => {
+      const latin = addStyle('Latin');
+      const samba = addStyle('LATIN (SAMBA)');
+
+      const dup1 = ctx.db.instructors.insert({ name: 'Haydrien Chin', contact: '012', styleIds: [latin] } as any, 'system', ctx.now());
+      const dup2 = ctx.db.instructors.insert({ name: '  haydrien chin ', contact: '', styleIds: [samba] } as any, 'system', ctx.now());
+
+      // Even if photoSync already ran recently, dedup must still clean up duplicates
+      ctx.cache.put('instructors:photoSync', '1', 300);
+
+      const listRes = call('instructors.list', {});
+      expect(listRes.ok).toBe(true);
+      expect(listRes.data).toHaveLength(1);
+      expect(listRes.data[0].id).toBe(dup1.id);
+      expect(listRes.data[0].styleIds).toEqual([latin, samba]);
+      expect(ctx.db.instructors.get(dup2.id)!.active).toBe(false);
+    });
+
+    it('instructors.create rejects blank name and safely deduplicates pre-existing duplicates before merge-on-create', () => {
+      const latin = addStyle('Latin');
+      const samba = addStyle('LATIN (SAMBA)');
+      const jive = addStyle('LATIN (JIVE)');
+
+      const blankRes = call('instructors.create', { name: '   ', styleIds: [latin] });
+      expect(blankRes.ok).toBe(false);
+      expect(blankRes.error.code).toBe('VALIDATION');
+
+      const dup1 = ctx.db.instructors.insert({ name: 'Haydrien Chin', contact: '012', styleIds: [latin] } as any, 'system', ctx.now());
+      const dup2 = ctx.db.instructors.insert({ name: 'haydrien chin', contact: '', styleIds: [samba] } as any, 'system', ctx.now());
+
+      const mergedRes = call('instructors.create', { name: 'HAYDRIEN CHIN', styleIds: [jive] });
+      expect(mergedRes.ok, JSON.stringify(mergedRes)).toBe(true);
+      expect(mergedRes.data.id).toBe(dup1.id);
+      expect(mergedRes.data.styleIds).toEqual([latin, samba, jive]);
+      expect(ctx.db.instructors.get(dup2.id)!.active).toBe(false);
+    });
+  });
 });

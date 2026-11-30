@@ -136,4 +136,33 @@ describe('warmCaches', () => {
     expect(getDisplayValuesSpy).toHaveBeenCalled();
     expect(ctx.cache.get(`sync:check:${event.id}`)).toBe('1');
   });
+
+  it('warmCaches deduplicates pre-existing duplicate active instructors, remaps references, and bumps DATA_VERSION', () => {
+    ctx.props.set('DATA_VERSION', '1');
+    const stPop = ctx.db.styles.insert(
+      { name: 'Popping', aliases: [], colorKey: 'blue', defaultWeekday: 1, defaultStart: '20:00', defaultEnd: '22:00',
+        defaultInstructorId: '', defaultVenue: '', attendanceFolderId: '', videoFolderId: '' } as any,
+      'system', ctx.now()
+    ).id;
+    const stHip = ctx.db.styles.insert(
+      { name: 'Hip Hop', aliases: [], colorKey: 'orange', defaultWeekday: 2, defaultStart: '20:00', defaultEnd: '22:00',
+        defaultInstructorId: '', defaultVenue: '', attendanceFolderId: '', videoFolderId: '' } as any,
+      'system', ctx.now()
+    ).id;
+
+    const dup1 = ctx.db.instructors.insert({ name: 'Haydrien Chin', contact: '012', styleIds: [stPop] } as any, 'system', ctx.now());
+    const dup2 = ctx.db.instructors.insert({ name: 'haydrien  chin', contact: '', styleIds: [stHip] } as any, 'system', ctx.now());
+    ctx.db.events.update(event.id, event.version, {
+      styleInstructors: { st_popping: [dup1.id], st_hiphop: [dup2.id] }
+    }, 'system', ctx.now());
+
+    warmCaches(ctx);
+
+    expect(Number(ctx.props.get('DATA_VERSION'))).toBe(2);
+    expect(ctx.db.instructors.find(i => i.active)).toHaveLength(1);
+    expect(ctx.db.instructors.get(dup1.id)!.styleIds).toEqual([stPop, stHip]);
+    expect(ctx.db.instructors.get(dup2.id)!.active).toBe(false);
+    expect(ctx.db.events.get(event.id)!.styleInstructors).toEqual({ st_popping: [dup1.id], st_hiphop: [dup1.id] });
+    expect(ctx.cache.get(`boot:chunk:${event.id}:st_popping:2`)).toBeTruthy();
+  });
 });

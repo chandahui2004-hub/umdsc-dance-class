@@ -6,6 +6,7 @@ import { getDancerChunk } from './bootstrap';
 import { importEventMembers, checkSourceState, AUTO_SYNC_SECONDS } from './eventImport';
 import { syncFormStatusIfDue } from './formGating';
 import { pastRetention } from './events';
+import { deduplicateInstructors } from './styleInstructors';
 import { todayKL } from '../logic/events';
 import type { EventItem, Member } from '@umdsc/shared';
 
@@ -49,8 +50,17 @@ function backfillEventStyles(ctx: Ctx, event: EventItem, members: Member[]): num
  */
 export function warmCaches(ctx: Ctx): WarmResult {
   let dataVersion = Number(ctx.props.get('DATA_VERSION') || 1);
+  const result: WarmResult = { events: 0, chunks: 0, backfilled: 0, errors: 0 };
+  try {
+    const dedup = deduplicateInstructors(ctx, 'warmup_dedup');
+    if (dedup.mergedGroups > 0) {
+      dataVersion = Number(ctx.props.get('DATA_VERSION') || 1);
+    }
+  } catch (err) {
+    if (!(err instanceof AppError && err.code === 'BUSY')) result.errors++;
+  }
   const events = ctx.db.events.find(e => e.active && e.status !== 'archived');
-  const result: WarmResult = { events: events.length, chunks: 0, backfilled: 0, errors: 0 };
+  result.events = events.length;
   const today = todayKL(ctx.now());
 
   for (const event of events) {
