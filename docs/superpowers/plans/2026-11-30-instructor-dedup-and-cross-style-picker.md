@@ -44,11 +44,11 @@
 - Test: `api/test/features/masterData.test.ts`
 - Test: `api/test/features/warmup.test.ts`
 
-- [ ] **Step 1: Write failing unit tests in `api/test/features/styleInstructors.test.ts`, `api/test/features/masterData.test.ts`, and `api/test/features/warmup.test.ts`**
-- [ ] **Step 2: Run Vitest in `api` to verify the new tests fail**
-- [ ] **Step 3: Implement `instructorNameKey`, `mergeInstructorMetadata`, `deduplicateInstructors`, merge-on-create in `instructors.create`, rename collision check in `instructors.update`, `instructors.addStyle`, and auto-dedup hooks in `instructors.list` & `warmCaches`**
-- [ ] **Step 4: Run full `api` test suite and build (`npm test -w api ; if ($LASTEXITCODE -eq 0) { npm run build -w api }`)**
-- [ ] **Step 5: Commit Task 1**
+- [x] **Step 1: Write failing unit tests in `api/test/features/styleInstructors.test.ts`, `api/test/features/masterData.test.ts`, and `api/test/features/warmup.test.ts`**
+- [x] **Step 2: Run Vitest in `api` to verify the new tests fail**
+- [x] **Step 3: Implement `instructorNameKey`, `mergeInstructorMetadata`, `deduplicateInstructors`, merge-on-create in `instructors.create`, rename collision check in `instructors.update`, `instructors.addStyle`, and auto-dedup hooks in `instructors.list` & `warmCaches`**
+- [x] **Step 4: Run full `api` test suite and build (`npm test -w api ; if ($LASTEXITCODE -eq 0) { npm run build -w api }`)**
+- [x] **Step 5: Commit Task 1**
 
 ---
 
@@ -63,11 +63,11 @@
 - Create: `web/src/features/events/StylesStep.test.tsx`
 - Create: `web/src/features/masterdata/InstructorsPage.test.tsx`
 
-- [ ] **Step 1: Write failing component tests in `web/src/features/events/StylesStep.test.tsx` and `web/src/features/masterdata/InstructorsPage.test.tsx`**
-- [ ] **Step 2: Run Vitest in `web` to verify the new tests fail**
-- [ ] **Step 3: Implement `+ EXISTING INSTRUCTOR` searchable cross-style panel, `instructors.addStyle` integration, live normalized-name match hints, cache upsert-by-id, and `min-h-[44px]` inputs in `StylesStep.tsx` and `InstructorsPage.tsx`**
-- [ ] **Step 4: Run `npm test -w web` (including `neon.test.tsx`), `impeccable.cmd detect --json`, and `npm run build`**
-- [ ] **Step 5: Commit Task 2**
+- [x] **Step 1: Write failing component tests in `web/src/features/events/StylesStep.test.tsx` and `web/src/features/masterdata/InstructorsPage.test.tsx`**
+- [x] **Step 2: Run Vitest in `web` to verify the new tests fail**
+- [x] **Step 3: Implement `+ EXISTING INSTRUCTOR` searchable cross-style panel, `instructors.addStyle` integration, live normalized-name match hints, cache upsert-by-id, and `min-h-[44px]` inputs in `StylesStep.tsx` and `InstructorsPage.tsx`**
+- [x] **Step 4: Run `npm test -w web` (including `neon.test.tsx`), `impeccable.cmd detect --json`, and `npm run build`**
+- [x] **Step 5: Commit Task 2**
 
 ---
 
@@ -84,7 +84,7 @@
 - Modify: `docs/SETUP-VALUES.md`
 - Regenerate: `docs/guides/word/*-{en,zh}.docx` via `node scripts/build-guide-docx.mjs`
 
-- [ ] **Step 1: Add Playwright E2E tests in `web/e2e/admin-event-wizard.spec.ts` and run `admin-event-wizard.spec.ts` + `phone-layout.spec.ts` (0 failures)**
-- [ ] **Step 2: Update `docs/guides/en/2-admin-guide.md`, `docs/guides/zh/2-admin-guide.md`, and `docs/HANDOVER.md`, then recompile all 10 Word `.docx` guides via `node scripts/build-guide-docx.mjs`**
-- [ ] **Step 3: Run full monorepo tests (`npm test -ws --if-present`), builds (`npm run build`, `npm run build -w api`), deploy to GAS (`npm run push -w api`), and run `node scripts/live-sandbox-verify.mjs` (triggering live `warm` dedup of existing duplicate instructors)**
-- [ ] **Step 4: Record final GAS `@version` in `docs/SETUP-VALUES.md`, dispatch Final Whole-Branch Reviewer (`TypeName: 'research'`, `Model: 'pro'`), clean up `.superpowers/sdd/`, and `git push origin main`**
+- [x] **Step 1: Add Playwright E2E tests in `web/e2e/admin-event-wizard.spec.ts` and run `admin-event-wizard.spec.ts` + `phone-layout.spec.ts` (0 failures)**
+- [x] **Step 2: Update `docs/guides/en/2-admin-guide.md`, `docs/guides/zh/2-admin-guide.md`, and `docs/HANDOVER.md`, then recompile all 10 Word `.docx` guides via `node scripts/build-guide-docx.mjs`**
+- [x] **Step 3: Run full monorepo tests (`npm test -ws --if-present`), builds (`npm run build`, `npm run build -w api`), deploy to GAS (`npm run push -w api`), and run `node scripts/live-sandbox-verify.mjs` (triggering live `warm` dedup of existing duplicate instructors)**
+- [x] **Step 4: Record final GAS `@version` in `docs/SETUP-VALUES.md`, dispatch Final Whole-Branch Reviewer (`TypeName: 'research'`, `Model: 'pro'`), clean up `.superpowers/sdd/`, and `git push origin main`**
