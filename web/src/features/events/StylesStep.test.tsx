@@ -14,7 +14,7 @@ vi.mock('../../lib/api', () => ({
   errorMessage: (err: any) => (err instanceof Error ? err.message : String(err))
 }));
 
-const makeStyle = (id: string, name: string): DanceStyle => ({
+const makeStyle = (id: string, name: string, active = true): DanceStyle => ({
   id,
   name,
   aliases: [name.toLowerCase()],
@@ -29,7 +29,7 @@ const makeStyle = (id: string, name: string): DanceStyle => ({
   version: 1,
   updatedBy: 'admin',
   updatedAt: '2026-11-30T00:00:00Z',
-  active: true
+  active
 });
 
 const makeInstructor = (id: string, name: string, styleIds: string[], active = true): Instructor => ({
@@ -46,7 +46,8 @@ const makeInstructor = (id: string, name: string, styleIds: string[], active = t
 const STYLES: DanceStyle[] = [
   makeStyle('st-latin', 'Latin'),
   makeStyle('st-samba', 'LATIN (SAMBA)'),
-  makeStyle('st-pop', 'Popping')
+  makeStyle('st-pop', 'Popping'),
+  makeStyle('st-legacy', 'Legacy Jazz', false)
 ];
 
 function WizardStylesHarness({
@@ -83,7 +84,7 @@ describe('StylesStep InstructorPicker cross-style selection & dedup hints', () =
   beforeEach(() => {
     vi.clearAllMocks();
     serverInstructors = [
-      makeInstructor('inst-haydrien', 'Haydrien Chin', ['st-latin']),
+      makeInstructor('inst-haydrien', 'Haydrien Chin', ['st-latin', 'st-legacy']),
       makeInstructor('inst-carmen', 'Carmen Loh', ['st-pop']),
       makeInstructor('inst-inactive', 'Old Coach', ['st-latin'], false)
     ];
@@ -156,6 +157,8 @@ describe('StylesStep InstructorPicker cross-style selection & dedup hints', () =
     expect(within(panel).getByText(/ADD EXISTING INSTRUCTOR TO LATIN \(SAMBA\)/i)).toBeInTheDocument();
     expect(within(panel).getByText('Haydrien Chin')).toBeInTheDocument();
     expect(within(panel).getByText('Latin')).toBeInTheDocument();
+    expect(within(panel).queryByText('Legacy Jazz')).not.toBeInTheDocument();
+    expect(within(panel).queryByText('st-legacy')).not.toBeInTheDocument();
     expect(within(panel).getByText('Carmen Loh')).toBeInTheDocument();
     expect(within(panel).getByText('Popping')).toBeInTheDocument();
     expect(within(panel).queryByText('Old Coach')).not.toBeInTheDocument();
@@ -180,6 +183,10 @@ describe('StylesStep InstructorPicker cross-style selection & dedup hints', () =
     expect(within(panel).getByText('Carmen Loh')).toBeInTheDocument();
     expect(within(panel).queryByText('Haydrien Chin')).not.toBeInTheDocument();
 
+    // Deactivated legacy style should not be searchable either
+    fireEvent.change(searchInput, { target: { value: 'legacy' } });
+    expect(within(panel).queryByText('Haydrien Chin')).not.toBeInTheDocument();
+
     fireEvent.change(searchInput, { target: { value: 'latin' } });
     const addBtn = screen.getByTestId('add-existing-inst-st-samba-inst-haydrien');
     fireEvent.click(addBtn);
@@ -197,7 +204,7 @@ describe('StylesStep InstructorPicker cross-style selection & dedup hints', () =
     expect(screen.getByRole('status')).toHaveTextContent(/Added LATIN \(SAMBA\) to Haydrien Chin and selected\./i);
     const cached = queryClient.getQueryData<Instructor[]>(['instructors']) || [];
     expect(cached.filter(i => i.id === 'inst-haydrien')).toHaveLength(1);
-    expect(cached.find(i => i.id === 'inst-haydrien')?.styleIds).toEqual(['st-latin', 'st-samba']);
+    expect(cached.find(i => i.id === 'inst-haydrien')?.styleIds).toEqual(['st-latin', 'st-legacy', 'st-samba']);
   });
 
   it('shows live duplicate hint in + NEW INSTRUCTOR, executes quick shortcut, and upserts cache on submit without duplicating', async () => {
@@ -239,7 +246,11 @@ describe('StylesStep InstructorPicker cross-style selection & dedup hints', () =
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['bootstrap'] });
     expect(screen.queryByTestId('existing-match-hint-st-samba')).not.toBeInTheDocument();
 
-    // Re-open + NEW INSTRUCTOR now that Haydrien Chin already teaches LATIN (SAMBA)
+    // Re-open + NEW INSTRUCTOR after deliberately unchecking Haydrien Chin so SELECT exercises onToggle
+    const haydrienBox = screen.getByRole('checkbox', { name: 'Haydrien Chin' });
+    fireEvent.click(haydrienBox);
+    expect(haydrienBox).not.toBeChecked();
+
     fireEvent.click(screen.getByRole('button', { name: /\+ NEW INSTRUCTOR/i }));
     fireEvent.change(screen.getByLabelText(/Instructor Name/i), { target: { value: 'HAYDRIEN CHIN' } });
 
@@ -249,6 +260,7 @@ describe('StylesStep InstructorPicker cross-style selection & dedup hints', () =
     const addStyleCallsBefore = mockCall.mock.calls.filter(c => c[0] === 'instructors.addStyle').length;
     fireEvent.click(selectShortcut);
     expect(mockCall.mock.calls.filter(c => c[0] === 'instructors.addStyle')).toHaveLength(addStyleCallsBefore);
+    expect(screen.getByRole('checkbox', { name: 'Haydrien Chin' })).toBeChecked();
 
     // Now test full submit path when Carmen Loh (currently Popping only) is submitted via + NEW INSTRUCTOR
     fireEvent.click(screen.getByRole('button', { name: /\+ NEW INSTRUCTOR/i }));
@@ -309,5 +321,51 @@ describe('StylesStep InstructorPicker cross-style selection & dedup hints', () =
     await waitFor(() => {
       expect(screen.queryByTestId('toggle-existing-inst-st-samba')).not.toBeInTheDocument();
     });
+  });
+
+  it('updates draft selection and closes panel immediately without waiting for background refetches', async () => {
+    let resolvePendingList!: (val: { data: Instructor[]; dataVersion: number }) => void;
+    const pendingRefetch = new Promise<{ data: Instructor[]; dataVersion: number }>((resolve) => {
+      resolvePendingList = resolve;
+    });
+    let listCalls = 0;
+
+    // Seed another active st-samba instructor so auto-tick (candidates.length === 1) cannot mask onToggle
+    serverInstructors = [
+      ...serverInstructors,
+      makeInstructor('inst-existing-samba', 'Kelvin', ['st-samba'])
+    ];
+    queryClient.setQueryData(['instructors'], serverInstructors);
+
+    mockCall.mockImplementation(async (action: string, payload?: any) => {
+      if (action === 'instructors.list') {
+        listCalls++;
+        if (listCalls >= 1) return pendingRefetch;
+        return { data: serverInstructors, dataVersion: 2 };
+      }
+      if (action === 'instructors.addStyle') {
+        const updated = {
+          ...serverInstructors.find(i => i.id === payload.id)!,
+          styleIds: ['st-latin', 'st-legacy', 'st-samba'],
+          version: 2
+        };
+        serverInstructors = serverInstructors.map(i => (i.id === updated.id ? updated : i));
+        return { data: updated, dataVersion: 3 };
+      }
+      return { data: [], dataVersion: 1 };
+    });
+
+    renderStep();
+
+    fireEvent.click(await screen.findByTestId('toggle-existing-inst-st-samba'));
+    fireEvent.click(screen.getByTestId('add-existing-inst-st-samba-inst-haydrien'));
+
+    await waitFor(() => {
+      expect(screen.getByRole('checkbox', { name: 'Haydrien Chin' })).toBeChecked();
+    });
+    expect(screen.queryByTestId('existing-inst-panel-st-samba')).not.toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent(/Added LATIN \(SAMBA\) to Haydrien Chin and selected\./i);
+
+    resolvePendingList({ data: serverInstructors, dataVersion: 3 });
   });
 });

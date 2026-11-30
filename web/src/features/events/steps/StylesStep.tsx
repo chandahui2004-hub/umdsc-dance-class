@@ -5,11 +5,7 @@ import type { DanceStyle, Instructor } from '@umdsc/shared';
 import { call, errorMessage } from '../../../lib/api';
 import { PixelButton } from '../../../components/ui/PixelButton';
 import { getStyleColor } from '../../../theme/colors';
-
-
-
 import { PixelPlusUserIcon, PixelSearchIcon } from '../../../components/ui/pixelIcons';
-
 import {
   instructorsForStyle,
   missingInstructorStyle,
@@ -447,6 +443,8 @@ const InstructorPicker: React.FC<InstructorPickerProps> = ({ style, allStyles, i
   const [error, setError] = useState<string | null>(null);
 
   const styleNameById = (sid: string) => allStyles.find(st => st.id === sid)?.name || sid;
+  const isActiveStyle = (sid: string) => allStyles.some(st => st.id === sid && st.active !== false);
+  const activeStyleIdsOf = (inst: Instructor) => (inst.styleIds || []).filter(isActiveStyle);
   const otherStyleInstructors = instructors
     .filter(i => i.active !== false && !(i.styleIds || []).includes(style.id))
     .sort((a, b) => a.name.localeCompare(b.name));
@@ -454,7 +452,7 @@ const InstructorPicker: React.FC<InstructorPickerProps> = ({ style, allStyles, i
   const filteredOtherInstructors = otherStyleInstructors.filter(inst => {
     if (!searchTerm) return true;
     if (inst.name.toLowerCase().includes(searchTerm)) return true;
-    return (inst.styleIds || []).some(sid => styleNameById(sid).toLowerCase().includes(searchTerm));
+    return activeStyleIdsOf(inst).some(sid => styleNameById(sid).toLowerCase().includes(searchTerm));
   });
 
   const typedKey = normalizeInstructorName(name);
@@ -462,7 +460,7 @@ const InstructorPicker: React.FC<InstructorPickerProps> = ({ style, allStyles, i
     ? instructors.find(i => i.active !== false && normalizeInstructorName(i.name) === typedKey) || null
     : null;
   const matchedStyles = matchedExisting
-    ? (matchedExisting.styleIds || []).map(styleNameById)
+    ? activeStyleIdsOf(matchedExisting).map(styleNameById)
     : [];
   const alreadyTeachesStyle = matchedExisting
     ? (matchedExisting.styleIds || []).includes(style.id)
@@ -476,14 +474,10 @@ const InstructorPicker: React.FC<InstructorPickerProps> = ({ style, allStyles, i
     setShowAdd(false);
   };
 
-  const applyInstructorSuccess = async (updated: Instructor) => {
+  const applyInstructorSuccess = (updated: Instructor) => {
     queryClient.setQueryData<Instructor[]>(['instructors'], (prev) =>
       upsertInstructorInList(prev, updated)
     );
-    await Promise.all([
-      queryClient.invalidateQueries({ queryKey: ['instructors'] }),
-      queryClient.invalidateQueries({ queryKey: ['bootstrap'] })
-    ]);
     if (!selected.includes(updated.id)) {
       onToggle(updated.id);
     }
@@ -491,6 +485,10 @@ const InstructorPicker: React.FC<InstructorPickerProps> = ({ style, allStyles, i
     setShowExisting(false);
     setExistingSearch('');
     resetAddForm();
+    void Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['instructors'] }),
+      queryClient.invalidateQueries({ queryKey: ['bootstrap'] })
+    ]);
   };
 
   const addExistingStyle = useMutation({
@@ -571,7 +569,7 @@ const InstructorPicker: React.FC<InstructorPickerProps> = ({ style, allStyles, i
             size="sm"
             variant="secondary"
             data-testid={`toggle-existing-inst-${style.id}`}
-            className="gap-1.5"
+            className="gap-1.5 max-w-full whitespace-normal leading-snug"
             onClick={() => {
               setShowExisting(v => !v);
               setShowAdd(false);
@@ -657,8 +655,8 @@ const InstructorPicker: React.FC<InstructorPickerProps> = ({ style, allStyles, i
                       {inst.name}
                     </p>
                     <div className="flex flex-wrap items-center gap-1">
-                      {(inst.styleIds || []).length > 0 ? (
-                        (inst.styleIds || []).map(sid => (
+                      {activeStyleIdsOf(inst).length > 0 ? (
+                        activeStyleIdsOf(inst).map(sid => (
                           <span
                             key={sid}
                             className="text-[10px] font-display px-1.5 py-0.5 border border-[var(--outline)] bg-[var(--night-2)] text-[var(--neon-cyan)]"
@@ -811,7 +809,7 @@ const InstructorPicker: React.FC<InstructorPickerProps> = ({ style, allStyles, i
                 type="button"
                 size="sm"
                 variant="primary"
-                disabled={!name.trim() || !contact.trim() || createInstructor.isPending}
+                disabled={!name.trim() || !contact.trim() || createInstructor.isPending || addExistingStyle.isPending}
                 onClick={() => createInstructor.mutate()}
               >
                 {createInstructor.isPending ? 'ADDING…' : 'ADD & SELECT'}

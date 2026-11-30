@@ -69,18 +69,29 @@ const mockInstructors: Instructor[] = [
 
 describe('InstructorsPage live duplicate match notice', () => {
   let queryClient: QueryClient;
+  let serverInstructors: Instructor[];
 
   beforeEach(() => {
     vi.clearAllMocks();
+    serverInstructors = [...mockInstructors];
     queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } }
     });
 
-    mockApiPost.mockImplementation(async (action: string) => {
-      if (action === 'instructors.list') return { data: mockInstructors, dataVersion: 1 };
+    mockApiPost.mockImplementation(async (action: string, payload?: any) => {
+      if (action === 'instructors.list') return { data: serverInstructors, dataVersion: 1 };
       if (action === 'styles.list') return { data: mockStyles, dataVersion: 1 };
       if (action === 'events.list') return { data: [], dataVersion: 1 };
       if (action === 'instructors.drivePhotos') return { data: { files: [] }, dataVersion: 1 };
+      if (action === 'instructors.create') {
+        const merged: Instructor = {
+          ...serverInstructors[0],
+          styleIds: [...new Set([...serverInstructors[0].styleIds, ...(payload?.styleIds || [])])],
+          version: 2
+        };
+        serverInstructors = [merged];
+        return { data: merged, dataVersion: 2 };
+      }
       return { data: [], dataVersion: 1 };
     });
   });
@@ -114,7 +125,32 @@ describe('InstructorsPage live duplicate match notice', () => {
     expect(hint).toHaveTextContent(
       /Existing instructor detected: Haydrien Chin \(Latin\)\. Saving will merge the newly selected dance style\(s\) into their existing profile instead of creating a duplicate\./i
     );
-    expect(screen.getByRole('button', { name: /MERGE & ADD STYLES/i })).toBeInTheDocument();
+    const mergeBtn = screen.getByRole('button', { name: /MERGE & ADD STYLES/i });
+    expect(mergeBtn).toBeInTheDocument();
+
+    // Select LATIN (SAMBA) and submit merge
+    fireEvent.click(screen.getByRole('button', { name: 'LATIN (SAMBA)' }));
+    fireEvent.click(mergeBtn);
+
+    await waitFor(() => {
+      expect(mockApiPost).toHaveBeenCalledWith(
+        'instructors.create',
+        expect.objectContaining({
+          name: 'haydrien   chin',
+          styleIds: ['st-samba']
+        }),
+        expect.objectContaining({ opId: 'op-test-1' })
+      );
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('instructor-duplicate-hint')).not.toBeInTheDocument();
+    });
+    const cached = queryClient.getQueryData<Instructor[]>(['instructors']) || [];
+    expect(cached).toHaveLength(1);
+    expect(cached[0].styleIds).toEqual(['st-latin', 'st-samba']);
+    expect(screen.getAllByText('Haydrien Chin')).toHaveLength(1);
+    expect(screen.getByText('LATIN (SAMBA)')).toBeInTheDocument();
   });
 
   it('does not show duplicate hint when editing an existing instructor', async () => {
