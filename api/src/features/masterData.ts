@@ -332,8 +332,6 @@ export function getMasterDataRoutes(): Record<string, Route> {
       }
     }
 
-    const folderId = getInstructorPhotosFolder(ctx);
-
     // Handle removed photos in update: Delete removed files from Google Drive
     if (isUpdate && existing && existing.photosJson && payload.photosJson) {
       try {
@@ -355,10 +353,15 @@ export function getMasterDataRoutes(): Record<string, Route> {
       } catch {}
     }
 
+    let folderId: string | null | undefined;
+
     // Map to upload base64 images into Drive with clean human names
     const uploadBase64ToDrive = (base64Data: string, prefixName: string): string | null => {
       if (!base64Data || typeof base64Data !== 'string' || !base64Data.startsWith('data:image/')) {
         return null;
+      }
+      if (folderId === undefined) {
+        folderId = getInstructorPhotosFolder(ctx);
       }
       if (!folderId) return null;
 

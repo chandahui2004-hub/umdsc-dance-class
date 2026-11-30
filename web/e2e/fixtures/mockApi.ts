@@ -106,7 +106,25 @@ export async function mockApi(
     'links.history': () => [],
     'attendance.get': () => ({ eventId: 'evt-oct', styleId: 'style-hiphop', version: 1, sessions: [], members: [], present: {} }),
     'members.list': () => (adminBootstrap as any).members || [],
-    'instructors.list': () => adminBootstrap.instructors
+    'instructors.list': () => adminBootstrap.instructors,
+    'instructors.addStyle': p => {
+      const found = (adminBootstrap.instructors || []).find((i: any) => i.id === p?.id);
+      if (found) {
+        return {
+          ...found,
+          styleIds: [...new Set([...(found.styleIds || []), p?.styleId].filter(Boolean))],
+          version: (found.version || 1) + 1
+        };
+      }
+      return {
+        id: p?.id || 'inst-1',
+        name: 'Instructor',
+        contact: '',
+        styleIds: [p?.styleId].filter(Boolean),
+        active: true,
+        version: 2
+      };
+    }
   };
 
   await page.route(API_URL_REGEX, async route => {

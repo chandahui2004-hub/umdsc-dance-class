@@ -55,9 +55,10 @@ Navigate to **Events › + NEW EVENT** and proceed through the steps:
    - **Per-Style Slot Limits (`styleSlots`):** Specify the maximum dancer capacity per style (e.g. Locking: 25, Popping: 25, Hip Hop: 30, Latin: 20).
    - **Form Auto-Gating:** When registrations reach the slot limit, the backend automatically sets the Google Form status to closed, preventing overbooking!
 3. **STYLES & INSTRUCTORS:**
-   - Select dance styles taught in the event.
-   - Assign multiple instructors per style (`instructorIds`) with distinct signature colors.
-   - Map any custom form answer strings to canonical styles using aliases.
+   - Select dance styles taught in the event and assign one or more instructors per style (`styleInstructors`).
+   - **Cross-Style Instructor Picker (`+ EXISTING INSTRUCTOR`):** To assign an instructor who currently teaches another dance style (e.g. assigning a *Latin* instructor to *LATIN (SAMBA)*), click **`+ EXISTING INSTRUCTOR`**, search by instructor name or existing style badge, and click **`+ ADD & SELECT`**. This automatically adds the new dance style to their existing profile and selects them for the event — no duplicate instructor card is created.
+   - **Live Duplicate Check in `+ NEW INSTRUCTOR`:** Typing a name that matches an existing active instructor (case- and whitespace-insensitive) displays a live notice with their existing style(s) and a one-click shortcut; submitting also merges the new style into their existing profile automatically instead of creating a duplicate.
+   - Map any custom form answer strings to canonical styles using aliases and exact Google Form option full names.
 4. **SCHEDULE GENERATION:**
    - Use **AUTO-FILL** for each style (day of week, start time, end time, venue, number of sessions) to generate all class sessions in bulk.
 5. **REVIEW & CREATE:** Confirm details and create the event.
@@ -100,8 +101,9 @@ Navigate to **More › Dance Styles (`/admin/styles`)**.
 Navigate to **More › Instructors (`/admin/instructors`)**.
 
 - Click **+ NEW INSTRUCTOR** to register instructors.
-- Provide **Full Name**, **Contact / WhatsApp**, and an **Instructor Signature Color** used on class schedules.
+- Provide **Full Name**, **Contact / WhatsApp**, **Dance Styles Taught**, and an **Instructor Signature Color** used on class schedules.
 - Add profile pictures via **+ UPLOAD PICTURE** (recommended 1080 × 1350 portrait) or **+ LINK URL**. You can store multiple photos; the one designated **ACTIVE** is presented on dancer cards.
+- **Automatic Instructor Deduplication:** Instructors are matched by normalized full name (ignoring case and extra spaces). If you create an instructor whose name matches an existing active instructor (either here or via **`+ NEW INSTRUCTOR`** in the Event Wizard), a live match notice alerts you and saving automatically adds the new dance style(s) to their existing profile instead of creating a duplicate card (preserving existing photos and colors while enriching missing email contact). Pre-existing duplicate instructor rows are also merged automatically with all event, class session, and style references remapped cleanly, and renaming an instructor to another active instructor's name is blocked.
 
 ![Instructors](../images/admin-06-instructors.png)
 ![Instructor form](../images/admin-07-instructor-form.png)

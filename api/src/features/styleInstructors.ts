@@ -186,7 +186,11 @@ export function mergeInstructorMetadata(
   const incomingPhotoUrl = String(incoming.photoUrl ?? '').trim();
   const activeMergedUrl = mergedPhotos.find(p => p.active && p.url)?.url || mergedPhotos[0]?.url || '';
   const photoUrl = existingPhotoUrl || activeMergedUrl || incomingPhotoUrl;
-  const photosJson = JSON.stringify(mergedPhotos);
+  const normalizedPhotos = mergedPhotos.map(p => ({
+    ...p,
+    active: Boolean(photoUrl && p.url === photoUrl)
+  }));
+  const photosJson = JSON.stringify(normalizedPhotos);
 
   const result: Partial<Instructor> = {
     styleIds,

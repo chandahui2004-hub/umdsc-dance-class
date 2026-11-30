@@ -29,7 +29,8 @@ The monthly operations cycle follows a standardized 5-step operational rhythm:
 2. Provide the event name (e.g. `2026-11 Monthly Classes`), date ranges, and select dance styles (Locking, Popping, Hip Hop, Latin).
 3. **Google Form Edit URL (`formUrl`):** Paste the edit URL of the monthly Google Form so the system can automatically gate and close registration when capacity is reached.
 4. **Per-Style Slot Limits (`styleSlots`):** Define venue capacity per dance style (e.g. Locking: 25, Popping: 25, Hip Hop: 30, Latin: 20).
-5. **Auto-Fill Class Schedule:** Generate all weekly class sessions in bulk (e.g. Locking Fridays 8:00–10:00 PM).
+5. **Cross-Style Instructor Assignment & Automatic Deduplication:** In Step 3 (**STYLES**), use **`+ EXISTING INSTRUCTOR`** to search instructors from other dance styles and click **`+ ADD & SELECT`** (`instructors.addStyle`) to add the new style to their existing profile and tick them for the event. In **`+ NEW INSTRUCTOR`** (and `/admin/instructors`), typing a normalized matching name displays a live duplicate notice, creating an instructor with an existing normalized name automatically merges the new style(s) into their existing profile, and `deduplicateInstructors` automatically merges any pre-existing duplicate instructor rows while remapping all event (`styleInstructors`), session (`instructorId`), and style (`defaultInstructorId`) references.
+6. **Auto-Fill Class Schedule:** Generate all weekly class sessions in bulk (e.g. Locking Fridays 8:00–10:00 PM).
 
 ### Step 2: Automated Registration, Incomplete Row Guard, Reopening Slots & Direct Dancer CRUD
 1. Link the event's Google Sheet response spreadsheet in the Event Wizard.

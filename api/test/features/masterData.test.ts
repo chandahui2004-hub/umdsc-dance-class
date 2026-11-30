@@ -853,5 +853,29 @@ describe('Feature: Master Data (Styles & Instructors)', () => {
       expect(mergedRes.data.styleIds).toEqual([latin, samba, jive]);
       expect(ctx.db.instructors.get(dup2.id)!.active).toBe(false);
     });
+
+    it('text-only instructor create, merge, and update skip Drive Instructor Photos folder lookups', () => {
+      const latin = addStyle('Latin');
+      const samba = addStyle('LATIN (SAMBA)');
+      let driveLookups = 0;
+      const origFind = ctx.drive.findChildFolder.bind(ctx.drive);
+      const origCreate = ctx.drive.createFolder.bind(ctx.drive);
+      (ctx.drive as any).findChildFolder = (...args: any[]) => {
+        driveLookups++;
+        return (origFind as any)(...args);
+      };
+      (ctx.drive as any).createFolder = (...args: any[]) => {
+        driveLookups++;
+        return (origCreate as any)(...args);
+      };
+
+      const first = call('instructors.create', { name: 'Haydrien Chin', contact: '012', styleIds: [latin] });
+      expect(first.ok).toBe(true);
+      const merged = call('instructors.create', { name: 'haydrien chin', contact: '012', styleIds: [samba] });
+      expect(merged.ok).toBe(true);
+      const updated = call('instructors.update', { id: merged.data.id, version: merged.data.version, contact: '012-999' });
+      expect(updated.ok).toBe(true);
+      expect(driveLookups).toBe(0);
+    });
   });
 });

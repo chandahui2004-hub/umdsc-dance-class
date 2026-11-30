@@ -269,6 +269,32 @@ describe('Feature: instructor deduplication helpers (features/styleInstructors)'
       'https://lh3.googleusercontent.com/d/p1',
       'https://lh3.googleusercontent.com/d/p2'
     ]);
+    expect(photos.map((p: any) => p.active)).toEqual([false, true]);
+  });
+
+  it('mergeInstructorMetadata normalizes photosJson so at most one photo has active: true matching photoUrl', () => {
+    const merged = mergeInstructorMetadata(
+      {
+        name: 'Haydrien Chin',
+        photoUrl: 'https://lh3.googleusercontent.com/d/p1',
+        photosJson: JSON.stringify([
+          { id: 'p1', url: 'https://lh3.googleusercontent.com/d/p1', active: true }
+        ])
+      },
+      {
+        name: 'haydrien chin',
+        photoUrl: 'https://lh3.googleusercontent.com/d/p2',
+        photosJson: JSON.stringify([
+          { id: 'p2', url: 'https://lh3.googleusercontent.com/d/p2', active: true }
+        ])
+      }
+    );
+
+    expect(merged.photoUrl).toBe('https://lh3.googleusercontent.com/d/p1');
+    expect(JSON.parse(merged.photosJson!)).toEqual([
+      { id: 'p1', url: 'https://lh3.googleusercontent.com/d/p1', active: true },
+      { id: 'p2', url: 'https://lh3.googleusercontent.com/d/p2', active: false }
+    ]);
   });
 
   it('deduplicateInstructors fast path does zero writes and acquires no lock when names are unique', () => {

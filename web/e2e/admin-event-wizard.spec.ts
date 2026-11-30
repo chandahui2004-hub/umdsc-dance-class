@@ -372,4 +372,112 @@ test.describe('Event wizard', () => {
     await expect(page).toHaveURL(/\/admin\/events$/);
     expect(calls.find(c => c.action === 'sessions.batchUpsert')!.payload.sessions[0]).toMatchObject({ id: 'ses-1', instructorId: 'carmen' });
   });
+
+  async function openSambaCrossStyleStep(
+    page: Page,
+    buildHandlers: (
+      getList: () => ReturnType<typeof inst>[],
+      setList: (next: ReturnType<typeof inst>[]) => void
+    ) => Record<string, (p: any) => unknown>
+  ) {
+    const SAMBA = { ...adminBootstrap.styles[0], id: 'st-samba', name: 'LATIN (SAMBA)', aliases: ['samba'], colorKey: 'gold' };
+    let instructorList = [
+      inst('inst-haydrien', 'Haydrien Chin', ['latin']),
+      inst('inst-carmen', 'Carmen Loh', ['locking'])
+    ];
+    const calls = await openStylesStep(page, {
+      'styles.list': () => [...MANY_STYLES, SAMBA],
+      'instructors.list': () => instructorList,
+      ...buildHandlers(() => instructorList, next => {
+        instructorList = next;
+      })
+    });
+    await page.getByRole('checkbox', { name: /LATIN \(SAMBA\)/ }).check();
+    return calls;
+  }
+
+  test('+ EXISTING INSTRUCTOR searches other dance styles, invokes instructors.addStyle, and selects the instructor', async ({ page }) => {
+    const calls = await openSambaCrossStyleStep(page, (getList, setList) => ({
+      'instructors.addStyle': p => {
+        const target = getList().find(i => i.id === p.id)!;
+        const updated = {
+          ...target,
+          styleIds: [...new Set([...(target.styleIds || []), p.styleId])],
+          version: target.version + 1
+        };
+        setList(getList().map(i => (i.id === updated.id ? updated : i)));
+        return updated;
+      }
+    }));
+
+    await expect(NEXT(page)).toBeDisabled();
+
+    const toggleBtn = page.getByTestId('toggle-existing-inst-st-samba');
+    await expect(toggleBtn).toBeVisible();
+    await toggleBtn.click();
+
+    const panel = page.getByTestId('existing-inst-panel-st-samba');
+    await expect(panel).toBeVisible();
+    await expect(panel.getByText('Haydrien Chin')).toBeVisible();
+    await expect(panel.getByText('Latin', { exact: true })).toBeVisible();
+    await expect(panel.getByText('Carmen Loh')).toBeVisible();
+    await expect(panel.getByText('Locking', { exact: true })).toBeVisible();
+
+    await page.getByLabel('Search existing instructors for LATIN (SAMBA)').fill('haydrien');
+    await expect(panel.getByText('Haydrien Chin')).toBeVisible();
+    await expect(panel.getByText('Carmen Loh')).toHaveCount(0);
+
+    await page.getByTestId('add-existing-inst-st-samba-inst-haydrien').click();
+
+    await expect.poll(() => calls.find(c => c.action === 'instructors.addStyle')?.payload).toEqual({
+      id: 'inst-haydrien',
+      styleId: 'st-samba'
+    });
+
+    const checkboxes = page.getByRole('checkbox', { name: 'Haydrien Chin' });
+    await expect(checkboxes).toHaveCount(1);
+    await expect(checkboxes).toBeChecked();
+    await expect(page.getByRole('status')).toContainText('Added LATIN (SAMBA) to Haydrien Chin and selected.');
+    await expect(panel).toBeHidden();
+    await expect(NEXT(page)).toBeEnabled();
+  });
+
+  test('+ NEW INSTRUCTOR shows live normalized-name match hint and merges without creating duplicate', async ({ page }) => {
+    const calls = await openSambaCrossStyleStep(page, (getList, setList) => ({
+      'instructors.create': p => {
+        const norm = (s: string) => String(s).trim().toLowerCase().replace(/\s+/g, ' ');
+        const target = getList().find(i => norm(i.name) === norm(p.name))!;
+        const merged = {
+          ...target,
+          styleIds: [...new Set([...(target.styleIds || []), ...(p.styleIds || [])])],
+          version: target.version + 1
+        };
+        setList(getList().map(i => (i.id === merged.id ? merged : i)));
+        return merged;
+      }
+    }));
+
+    await page.getByRole('button', { name: /\+ NEW INSTRUCTOR/i }).click();
+
+    await page.getByLabel('Instructor Name').fill('  haydrien   chin ');
+    const hint = page.getByTestId('existing-match-hint-st-samba');
+    await expect(hint).toBeVisible();
+    await expect(hint).toHaveAttribute('role', 'status');
+    await expect(hint).toContainText('Existing instructor detected: Haydrien Chin (Latin). Saving will add LATIN (SAMBA) to their profile instead of creating a duplicate.');
+    await expect(hint.getByRole('button', { name: /ADD LATIN \(SAMBA\) TO HAYDRIEN CHIN/i })).toBeVisible();
+
+    await page.getByLabel('Instructor Contact').fill('+60123456789');
+    await page.getByRole('button', { name: 'ADD & SELECT', exact: true }).click();
+
+    await expect.poll(() => calls.find(c => c.action === 'instructors.create')?.payload).toMatchObject({
+      name: 'haydrien   chin',
+      styleIds: ['st-samba']
+    });
+
+    const checkboxes = page.getByRole('checkbox', { name: 'Haydrien Chin' });
+    await expect(checkboxes).toHaveCount(1);
+    await expect(checkboxes).toBeChecked();
+    await expect(page.getByRole('status')).toContainText('Added LATIN (SAMBA) to Haydrien Chin and selected.');
+    await expect(NEXT(page)).toBeEnabled();
+  });
 });
