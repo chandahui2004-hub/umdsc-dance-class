@@ -23,7 +23,7 @@ import type { DanceStyle, Instructor, InstructorPhoto } from '@umdsc/shared';
 import { useEvents } from '../events/useCurrentEvent';
 import { useBootstrap } from '../auth/useBootstrap';
 import { useOverlayOpen } from '../../app/useOverlayOpen';
-import { getInstructorColor } from '../../theme/colors';
+import { getInstructorColor, getStyleColor, getContrastTextColor } from '../../theme/colors';
 import { normalizeInstructorName, upsertInstructorInList } from '../events/eventDraft';
 
 export const InstructorsPage: React.FC = () => {
@@ -485,9 +485,7 @@ export const InstructorsPage: React.FC = () => {
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
           {instructors.map((inst) => {
             const photoUrl = getInstructorPhotoUrl(inst, driveFiles);
-            const instColor = inst.color?.startsWith('#')
-              ? inst.color
-              : `var(--c-${inst.color || 'orange'})`;
+            const instColor = getStyleColor(inst.color || 'orange');
 
             return (
               <div
@@ -510,8 +508,8 @@ export const InstructorsPage: React.FC = () => {
                   <div className="px-well p-3 w-full space-y-2.5">
                     {/* Instructor Signature Color Banner */}
                     <div
-                      className="w-full py-1 text-center border-2 border-[var(--outline)] shadow-[1px_1px_0_var(--outline)] font-display text-[10px] font-bold text-[var(--on-neon)] uppercase tracking-wider"
-                      style={{ backgroundColor: instColor }}
+                      className="w-full py-1 text-center border-2 border-[var(--outline)] shadow-[1px_1px_0_var(--outline)] font-display text-[10px] font-bold uppercase tracking-wider"
+                      style={{ backgroundColor: instColor, color: getContrastTextColor(instColor) }}
                     >
                       INSTRUCTOR
                     </div>
@@ -538,8 +536,8 @@ export const InstructorsPage: React.FC = () => {
                               return (
                                 <span
                                   key={sid}
-                                  className="border border-[var(--outline)] px-2 py-0.5 font-mono text-[12px] text-[var(--on-neon)] font-bold shadow-[1px_1px_0_var(--outline)]"
-                                  style={{ backgroundColor: sc }}
+                                  className="border border-[var(--outline)] px-2 py-0.5 font-mono text-[12px] font-bold shadow-[1px_1px_0_var(--outline)]"
+                                  style={{ backgroundColor: sc, color: getContrastTextColor(sc) }}
                                 >
                                   {styleName(sid)}
                                 </span>

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { getStyleColor, getInstructorColor } from './colors';
+import { getStyleColor, getInstructorColor, getContrastTextColor } from './colors';
 
 describe('colors theme utilities', () => {
   it('handles standard predefined color keys', () => {
@@ -51,5 +51,10 @@ describe('colors theme utilities', () => {
   it('falls back to default ink when colorKey is empty or missing', () => {
     expect(getStyleColor('')).toBe('var(--c-ink)');
     expect(getStyleColor(undefined)).toBe('var(--c-ink)');
+  });
+
+  it('computes readable contrast text color for bright and dark instructor colors', () => {
+    expect(getContrastTextColor('#750716')).toBe('var(--text-1)');
+    expect(getContrastTextColor('var(--c-orange)')).toBe('var(--on-neon)');
   });
 });

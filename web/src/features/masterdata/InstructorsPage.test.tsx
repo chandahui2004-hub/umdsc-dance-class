@@ -370,4 +370,44 @@ describe('InstructorsPage live duplicate match notice', () => {
       expect(saveBtn).not.toBeDisabled();
     });
   });
+
+  it('picks a dark RGB color for an instructor dance style via the RGB plate, saves it, and applies light auto-contrast text on badges', async () => {
+    renderPage();
+
+    await waitFor(() => {
+      expect(screen.getByText('Haydrien Chin')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /^EDIT$/i }));
+
+    // Open RGB color plate for Latin
+    fireEvent.click(screen.getByRole('button', { name: /RGB COLOR PLATE/i }));
+
+    // Pick dark maroon rgb(117, 7, 22) -> #750716 via R/G/B channel inputs
+    fireEvent.change(screen.getByLabelText('Red channel'), { target: { value: '117' } });
+    fireEvent.change(screen.getByLabelText('Green channel'), { target: { value: '7' } });
+    fireEvent.change(screen.getByLabelText('Blue channel'), { target: { value: '22' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /^SAVE INSTRUCTOR$/i }));
+
+    await waitFor(() => {
+      expect(mockApiPost).toHaveBeenCalledWith(
+        'instructors.update',
+        expect.objectContaining({
+          id: 'inst-haydrien',
+          color: '#750716',
+          styleColors: expect.objectContaining({ 'st-latin': '#750716' })
+        }),
+        expect.objectContaining({ opId: 'op-test-1' })
+      );
+    });
+
+    // After saving, the instructor card banner & Latin badge render light contrast text for dark #750716
+    await waitFor(() => {
+      const latinBadge = screen.getByText('Latin');
+      expect(latinBadge.style.color).toBe('var(--text-1)');
+      const banner = screen.getByText('INSTRUCTOR');
+      expect(banner.style.color).toBe('var(--text-1)');
+    });
+  });
 });

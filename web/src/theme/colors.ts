@@ -1,3 +1,7 @@
+import { getContrastTextColor } from './colorMath';
+
+export { getContrastTextColor };
+
 export const STYLE_COLOR: Record<string, string> = {
   green: 'var(--c-green)',
   blue: 'var(--c-blue)',
