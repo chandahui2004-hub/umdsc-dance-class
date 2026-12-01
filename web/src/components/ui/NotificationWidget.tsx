@@ -319,13 +319,13 @@ export const NotificationWidget: React.FC = () => {
 
   const { data: stylesList = [] } = useQuery<DanceStyle[]>({
     queryKey: ['styles'],
+    enabled: Boolean(currentSession?.token),
     queryFn: async () => {
-      try {
-        const res = await call<DanceStyle[]>('styles.list');
-        return Array.isArray(res.data) ? res.data : [];
-      } catch {
-        return [];
+      const res = await call<DanceStyle[]>('styles.list');
+      if (!Array.isArray(res?.data)) {
+        throw new Error('Invalid dance styles response');
       }
+      return res.data;
     }
   });
 

@@ -22,17 +22,22 @@ let mockPerms: Record<string, any> = {
   'settings.edit': '*'
 };
 
+let mockHasSession = true;
+
 vi.mock('../../lib/session', () => ({
   session: {
-    get: () => ({
-      token: 'mock-token',
-      claims: {
-        role: mockRole,
-        name: mockRole === 'admin' ? 'Admin' : 'Chan Da Hui',
-        sub: mockRole === 'admin' ? 'admin1' : 'M-23005147',
-        perms: mockPerms
-      }
-    })
+    get: () =>
+      mockHasSession
+        ? {
+            token: 'mock-token',
+            claims: {
+              role: mockRole,
+              name: mockRole === 'admin' ? 'Admin' : 'Chan Da Hui',
+              sub: mockRole === 'admin' ? 'admin1' : 'M-23005147',
+              perms: mockPerms
+            }
+          }
+        : null
   }
 }));
 
@@ -229,21 +234,27 @@ vi.mock('../../features/auth/useBootstrap', () => ({
   })
 }));
 
-function renderWidget() {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } }
-  });
-  return render(
-    <QueryClientProvider client={queryClient}>
-      <NotificationWidget />
-    </QueryClientProvider>
-  );
+function renderWidget(providedClient?: QueryClient) {
+  const queryClient =
+    providedClient ||
+    new QueryClient({
+      defaultOptions: { queries: { retry: false } }
+    });
+  return {
+    queryClient,
+    ...render(
+      <QueryClientProvider client={queryClient}>
+        <NotificationWidget />
+      </QueryClientProvider>
+    )
+  };
 }
 
 describe('NotificationWidget Floating Center and Role Modes', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     _resetInternalStateForTesting();
+    mockHasSession = true;
     currentMockEvents = [...mockEvents];
     currentMockDancerBootstrap = mockDancerBootstrap;
     mockRole = 'admin';
@@ -759,6 +770,43 @@ describe('NotificationWidget Floating Center and Role Modes', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('does NOT query styles.list when there is no active session token', async () => {
+    mockHasSession = false;
+    const { queryClient } = renderWidget();
+
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    expect(mockCall).not.toHaveBeenCalledWith('styles.list');
+    expect(queryClient.getQueryData(['styles'])).toBeUndefined();
+  });
+
+  it('does NOT poison the shared ["styles"] React Query cache with [] when styles.list fails', async () => {
+    mockCall.mockImplementation((action: string) => {
+      if (action === 'styles.list') {
+        return Promise.reject(new Error('Transient GAS error'));
+      }
+      if (action === 'members.list') {
+        return Promise.resolve({ data: mockMembers });
+      }
+      if (action === 'audit.list') {
+        return Promise.resolve({ data: mockAudit });
+      }
+      return Promise.resolve({ data: [] });
+    });
+
+    const { queryClient } = renderWidget();
+
+    await waitFor(() => {
+      expect(mockCall).toHaveBeenCalledWith('styles.list');
+    });
+
+    await waitFor(() => {
+      expect(queryClient.getQueryState(['styles'])?.status).toBe('error');
+    });
+
+    expect(queryClient.getQueryData(['styles'])).toBeUndefined();
   });
 });
 

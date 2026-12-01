@@ -21,6 +21,7 @@ import {
 } from '../../lib/instructorPhotos';
 import type { DanceStyle, Instructor, InstructorPhoto } from '@umdsc/shared';
 import { useEvents } from '../events/useCurrentEvent';
+import { useBootstrap } from '../auth/useBootstrap';
 import { useOverlayOpen } from '../../app/useOverlayOpen';
 import { getInstructorColor } from '../../theme/colors';
 import { normalizeInstructorName, upsertInstructorInList } from '../events/eventDraft';
@@ -69,20 +70,44 @@ export const InstructorsPage: React.FC = () => {
     }
   });
 
-  const { data: styles = [] } = useQuery<DanceStyle[]>({
+  const { data: adminBootstrap } = useBootstrap('admin');
+
+  const {
+    data: liveStyles,
+    isLoading: stylesLoading,
+    isError: stylesError,
+    isFetching: stylesFetching,
+    refetch: refetchStyles
+  } = useQuery<DanceStyle[]>({
     queryKey: ['styles'],
     queryFn: async () => {
       const res = await api.post<DanceStyle[]>('styles.list');
+      if (!Array.isArray(res?.data)) {
+        throw new Error('Could not load dance styles');
+      }
       return res.data;
     }
   });
 
+  const styles: DanceStyle[] =
+    Array.isArray(liveStyles) && liveStyles.length > 0
+      ? liveStyles
+      : Array.isArray(adminBootstrap?.styles) && adminBootstrap.styles.length > 0
+        ? adminBootstrap.styles
+        : [];
+  const hasLoadedStyles = styles.length > 0;
+
   const { data: events = [] } = useEvents();
 
   const styleName = (id: string) => styles.find((s) => s.id === id)?.name || id;
-  // Only active styles count: a deactivated (or unknown) style id an instructor still carries is never shown or sent.
+  // Only active styles count once the catalog is loaded; if styles failed to load while editing
+  // an existing instructor, preserve their existing styleIds so photo/profile edits can still save.
   const isActiveStyle = (id: string) => styles.some((s) => s.id === id && s.active !== false);
-  const activeStyleIds = styleIds.filter(isActiveStyle);
+  const activeStyleIds = hasLoadedStyles
+    ? styleIds.filter(isActiveStyle)
+    : editingInstructor
+      ? styleIds.filter((id) => typeof id === 'string' && id.trim().length > 0)
+      : [];
 
   const typedNameKey = isCreating ? normalizeInstructorName(name) : '';
   const matchedExisting = typedNameKey
@@ -422,6 +447,26 @@ export const InstructorsPage: React.FC = () => {
         </div>
       )}
 
+      {!hasLoadedStyles && stylesError && (
+        <div
+          role="alert"
+          className="p-3 bg-[var(--night-1)] border-2 border-[var(--neon-gold)] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
+          <p className="font-body text-[14px] text-[var(--neon-gold)]">
+            Dance styles could not be loaded right now. Existing instructor styles are still safe when saving edits.
+          </p>
+          <PixelButton
+            size="sm"
+            variant="secondary"
+            type="button"
+            disabled={stylesFetching}
+            onClick={() => void refetchStyles()}
+          >
+            {stylesFetching ? 'LOADING STYLES...' : 'RETRY LOADING STYLES'}
+          </PixelButton>
+        </div>
+      )}
+
       {isLoading ? (
         <div className="flex justify-center p-8">
           <Spinner />
@@ -486,19 +531,29 @@ export const InstructorsPage: React.FC = () => {
                         </span>
                       </p>
                       <div className="flex flex-wrap gap-1.5 pt-1">
-                        {(inst.styleIds || []).some(isActiveStyle) ? (
-                          (inst.styleIds || []).filter(isActiveStyle).map((sid) => {
-                            const sc = getInstructorColor(inst, sid);
-                            return (
-                              <span
-                                key={sid}
-                                className="border border-[var(--outline)] px-2 py-0.5 font-mono text-[12px] text-[var(--on-neon)] font-bold shadow-[1px_1px_0_var(--outline)]"
-                                style={{ backgroundColor: sc }}
-                              >
-                                {styleName(sid)}
-                              </span>
-                            );
-                          })
+                        {hasLoadedStyles ? (
+                          (inst.styleIds || []).some(isActiveStyle) ? (
+                            (inst.styleIds || []).filter(isActiveStyle).map((sid) => {
+                              const sc = getInstructorColor(inst, sid);
+                              return (
+                                <span
+                                  key={sid}
+                                  className="border border-[var(--outline)] px-2 py-0.5 font-mono text-[12px] text-[var(--on-neon)] font-bold shadow-[1px_1px_0_var(--outline)]"
+                                  style={{ backgroundColor: sc }}
+                                >
+                                  {styleName(sid)}
+                                </span>
+                              );
+                            })
+                          ) : (
+                            <span className="font-body text-[12px] text-[var(--text-3)] italic">No dance styles yet</span>
+                          )
+                        ) : (inst.styleIds || []).length > 0 ? (
+                          <span className="font-body text-[12px] text-[var(--neon-gold)] italic">
+                            {stylesLoading
+                              ? 'Loading dance styles…'
+                              : `${inst.styleIds.length} dance style${inst.styleIds.length === 1 ? '' : 's'} assigned`}
+                          </span>
                         ) : (
                           <span className="font-body text-[12px] text-[var(--text-3)] italic">No dance styles yet</span>
                         )}
@@ -596,28 +651,57 @@ export const InstructorsPage: React.FC = () => {
                 <h3 className="font-display text-[12px] text-[var(--text-1)] tracking-wider">
                   DANCE STYLES TAUGHT <span className="text-[var(--neon-red)]">*</span>
                 </h3>
-                <div role="group" aria-label="Dance styles taught" className="flex flex-wrap gap-2">
-                  {styles.filter((st) => st.active !== false).map((st) => {
-                    const on = styleIds.includes(st.id);
-                    return (
-                      <button
-                        key={st.id}
-                        type="button"
-                        aria-pressed={on}
-                        onClick={() => toggleStyle(st.id)}
-                        className={`min-h-[44px] px-3 border-2 border-[var(--outline)] font-display text-[12px] cursor-pointer ${
-                          on
-                            ? 'bg-[var(--neon-gold)] text-[var(--on-neon)] shadow-[2px_2px_0_var(--outline)]'
-                            : 'bg-[var(--night-2)] text-[var(--text-1)] hover:bg-[var(--violet-2)]'
-                        }`}
-                      >
-                        {on ? '✓ ' : ''}{st.name}
-                      </button>
-                    );
-                  })}
-                </div>
-                {activeStyleIds.length === 0 && (
-                  <p className="font-body text-[14px] text-[var(--text-2)]">Choose at least one dance style this instructor teaches.</p>
+                {hasLoadedStyles ? (
+                  <>
+                    <div role="group" aria-label="Dance styles taught" className="flex flex-wrap gap-2">
+                      {styles.filter((st) => st.active !== false).map((st) => {
+                        const on = styleIds.includes(st.id);
+                        return (
+                          <button
+                            key={st.id}
+                            type="button"
+                            aria-pressed={on}
+                            onClick={() => toggleStyle(st.id)}
+                            className={`min-h-[44px] px-3 border-2 border-[var(--outline)] font-display text-[12px] cursor-pointer ${
+                              on
+                                ? 'bg-[var(--neon-gold)] text-[var(--on-neon)] shadow-[2px_2px_0_var(--outline)]'
+                                : 'bg-[var(--night-2)] text-[var(--text-1)] hover:bg-[var(--violet-2)]'
+                            }`}
+                          >
+                            {on ? '✓ ' : ''}{st.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {activeStyleIds.length === 0 && (
+                      <p className="font-body text-[14px] text-[var(--text-2)]">Choose at least one dance style this instructor teaches.</p>
+                    )}
+                  </>
+                ) : stylesLoading ? (
+                  <div className="p-3 bg-[var(--night-2)] border border-[var(--outline)] flex items-center gap-2">
+                    <Spinner />
+                    <span className="font-body text-[14px] text-[var(--text-2)]">Loading dance styles…</span>
+                  </div>
+                ) : (
+                  <div
+                    role="status"
+                    className="p-3 bg-[var(--night-2)] border-2 border-[var(--neon-gold)] space-y-2"
+                  >
+                    <p className="font-body text-[14px] text-[var(--neon-gold)]">
+                      {editingInstructor && activeStyleIds.length > 0
+                        ? `Dance styles could not be loaded right now. This instructor's ${activeStyleIds.length} existing dance style${activeStyleIds.length === 1 ? '' : 's'} will be preserved when you save.`
+                        : 'Could not load dance styles. Retry loading styles before saving.'}
+                    </p>
+                    <PixelButton
+                      size="sm"
+                      variant="secondary"
+                      type="button"
+                      disabled={stylesFetching}
+                      onClick={() => void refetchStyles()}
+                    >
+                      {stylesFetching ? 'LOADING STYLES...' : 'RETRY LOADING STYLES'}
+                    </PixelButton>
+                  </div>
                 )}
                 {stillTeachingNotes.map((note) => (
                   <p key={note} role="status" className="font-body text-[14px] text-[var(--neon-gold)] font-bold">
@@ -627,7 +711,7 @@ export const InstructorsPage: React.FC = () => {
               </div>
 
               {/* Signature Color Swatch Picker(s) - Per Style */}
-              {activeStyleIds.length > 0 ? (
+              {hasLoadedStyles && activeStyleIds.length > 0 ? (
                 <div className="space-y-3 pt-3 border-t-2 border-[var(--outline)]">
                   <div>
                     <h3 className="font-display text-[12px] text-[var(--neon-gold)] tracking-wider">
@@ -836,11 +920,13 @@ export const InstructorsPage: React.FC = () => {
                   size="md"
                   variant="primary"
                   className="flex-1"
-                  disabled={saveMutation.isPending || !name.trim() || activeStyleIds.length === 0}
+                  disabled={saveMutation.isPending || isProcessingPhoto || !name.trim() || activeStyleIds.length === 0}
                   onClick={() => saveMutation.mutate()}
                 >
                   {saveMutation.isPending
                     ? 'SAVING...'
+                    : isProcessingPhoto
+                    ? 'PROCESSING PHOTO...'
                     : isCreating && matchedExisting
                     ? 'MERGE & ADD STYLES'
                     : 'SAVE INSTRUCTOR'}

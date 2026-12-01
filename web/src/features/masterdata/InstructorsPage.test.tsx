@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
 import type { DanceStyle, Instructor } from '@umdsc/shared';
 import { InstructorsPage } from './InstructorsPage';
+import { session } from '../../lib/session';
 
 const mockApiPost = vi.fn();
 vi.mock('../../lib/api', () => ({
@@ -15,6 +16,21 @@ vi.mock('../../lib/api', () => ({
   errorMessage: (err: any) => (err instanceof Error ? err.message : String(err)),
   newOpId: () => 'op-test-1'
 }));
+
+const mockCutOutPerson = vi.fn();
+vi.mock('../../lib/media/removeBackground', () => ({
+  cutOutPerson: (...args: any[]) => mockCutOutPerson(...args)
+}));
+
+const mockOptimizeInstructorPhoto = vi.fn();
+vi.mock('../../lib/instructorPhotos', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../lib/instructorPhotos')>();
+  return {
+    ...actual,
+    fetchGoogleDrivePhotos: vi.fn().mockResolvedValue([]),
+    optimizeInstructorPhoto: (...args: any[]) => mockOptimizeInstructorPhoto(...args)
+  };
+});
 
 const mockStyles: DanceStyle[] = [
   {
@@ -73,6 +89,11 @@ describe('InstructorsPage live duplicate match notice', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    localStorage.clear();
+    sessionStorage.clear();
+    session.clear();
+    mockCutOutPerson.mockResolvedValue(new Blob(['cut'], { type: 'image/png' }));
+    mockOptimizeInstructorPhoto.mockResolvedValue('data:image/webp;base64,UklGRh4AAABXRUJQ');
     serverInstructors = [...mockInstructors];
     queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } }
@@ -92,8 +113,24 @@ describe('InstructorsPage live duplicate match notice', () => {
         serverInstructors = [merged];
         return { data: merged, dataVersion: 2 };
       }
+      if (action === 'instructors.update') {
+        const updated: Instructor = {
+          ...serverInstructors[0],
+          ...payload,
+          version: (serverInstructors[0]?.version || 1) + 1
+        };
+        serverInstructors = [updated];
+        return { data: updated, dataVersion: 2 };
+      }
       return { data: [], dataVersion: 1 };
     });
+  });
+
+  afterEach(() => {
+    cleanup();
+    localStorage.clear();
+    sessionStorage.clear();
+    session.clear();
   });
 
   const renderPage = () =>
@@ -165,5 +202,172 @@ describe('InstructorsPage live duplicate match notice', () => {
     expect(screen.getByLabelText(/Full Name/i)).toHaveValue('Haydrien Chin');
     expect(screen.queryByTestId('instructor-duplicate-hint')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^SAVE INSTRUCTOR$/i })).toBeInTheDocument();
+  });
+
+  it('falls back to cached adminBootstrap styles when styles.list fails, keeping badges and SAVE INSTRUCTOR enabled', async () => {
+    session.set(
+      'admin-token',
+      {
+        role: 'admin',
+        sub: 'admin-1',
+        name: 'Club Admin',
+        exp: Math.floor(Date.now() / 1000) + 3600,
+        perms: {}
+      } as any,
+      true
+    );
+    localStorage.setItem(
+      'boot:admin:admin-1',
+      JSON.stringify({
+        dataVersion: 1,
+        data: { styles: mockStyles }
+      })
+    );
+
+    mockApiPost.mockImplementation(async (action: string, payload?: any) => {
+      if (action === 'instructors.list') return { data: serverInstructors, dataVersion: 1 };
+      if (action === 'styles.list') throw new Error('Transient GAS error');
+      if (action === 'admin.bootstrap') return { data: { notModified: true }, dataVersion: 1 };
+      if (action === 'events.list') return { data: [], dataVersion: 1 };
+      if (action === 'instructors.drivePhotos') return { data: { files: [] }, dataVersion: 1 };
+      if (action === 'instructors.update') {
+        const updated: Instructor = { ...serverInstructors[0], ...payload, version: 2 };
+        serverInstructors = [updated];
+        return { data: updated, dataVersion: 2 };
+      }
+      return { data: [], dataVersion: 1 };
+    });
+
+    renderPage();
+
+    await waitFor(() => {
+      expect(screen.getByText('Haydrien Chin')).toBeInTheDocument();
+    });
+
+    // Must render the style badge from bootstrap instead of "No dance styles yet"
+    expect(screen.getByText('Latin')).toBeInTheDocument();
+    expect(screen.queryByText(/No dance styles yet/i)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /^EDIT$/i }));
+
+    const saveBtn = screen.getByRole('button', { name: /^SAVE INSTRUCTOR$/i });
+    expect(saveBtn).not.toBeDisabled();
+
+    fireEvent.click(saveBtn);
+
+    await waitFor(() => {
+      expect(mockApiPost).toHaveBeenCalledWith(
+        'instructors.update',
+        expect.objectContaining({
+          id: 'inst-haydrien',
+          styleIds: ['st-latin']
+        }),
+        expect.objectContaining({ opId: 'op-test-1' })
+      );
+    });
+  });
+
+  it('preserves existing styleIds, shows retry button, and allows saving a photo edit even when both styles.list and bootstrap fail', async () => {
+    let stylesCalls = 0;
+    mockApiPost.mockImplementation(async (action: string, payload?: any) => {
+      if (action === 'instructors.list') return { data: serverInstructors, dataVersion: 1 };
+      if (action === 'styles.list') {
+        stylesCalls += 1;
+        if (stylesCalls === 1) throw new Error('Network unavailable');
+        return { data: mockStyles, dataVersion: 1 };
+      }
+      if (action === 'events.list') return { data: [], dataVersion: 1 };
+      if (action === 'instructors.drivePhotos') return { data: { files: [] }, dataVersion: 1 };
+      if (action === 'instructors.update') {
+        const updated: Instructor = { ...serverInstructors[0], ...payload, version: 2 };
+        serverInstructors = [updated];
+        return { data: updated, dataVersion: 2 };
+      }
+      return { data: [], dataVersion: 1 };
+    });
+
+    const { container } = renderPage();
+
+    await waitFor(() => {
+      expect(screen.getByText('Haydrien Chin')).toBeInTheDocument();
+    });
+
+    // Wait for failed styles.list query to settle — card must NOT falsely claim "No dance styles yet"
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /RETRY LOADING STYLES/i })).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/No dance styles yet/i)).not.toBeInTheDocument();
+
+    // Open Edit modal for existing instructor with styleIds: ['st-latin']
+    fireEvent.click(screen.getByRole('button', { name: /^EDIT$/i }));
+
+    // Upload a picture
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const fakeFile = new File(['img-bytes'], 'haydrien.png', { type: 'image/png' });
+    fireEvent.change(fileInput, { target: { files: [fakeFile] } });
+
+    await waitFor(() => {
+      expect(screen.getByText(/PICTURE GALLERY \(1\)/i)).toBeInTheDocument();
+    });
+
+    // SAVE INSTRUCTOR must remain enabled and preserve existing styleIds
+    const saveBtn = screen.getByRole('button', { name: /^SAVE INSTRUCTOR$/i });
+    expect(saveBtn).not.toBeDisabled();
+
+    fireEvent.click(saveBtn);
+
+    await waitFor(() => {
+      expect(mockApiPost).toHaveBeenCalledWith(
+        'instructors.update',
+        expect.objectContaining({
+          id: 'inst-haydrien',
+          styleIds: ['st-latin'],
+          photoUrl: 'data:image/webp;base64,UklGRh4AAABXRUJQ'
+        }),
+        expect.objectContaining({ opId: 'op-test-1' })
+      );
+    });
+
+    // Reopen Edit and verify clicking RETRY LOADING STYLES recovers style choices
+    fireEvent.click(screen.getByRole('button', { name: /^EDIT$/i }));
+    const retryButtons = screen.getAllByRole('button', { name: /RETRY LOADING STYLES/i });
+    fireEvent.click(retryButtons[retryButtons.length - 1]);
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /✓ Latin/i })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /^LATIN \(SAMBA\)$/i })).toBeInTheDocument();
+    });
+  });
+
+  it('disables SAVE INSTRUCTOR and shows PROCESSING PHOTO... while a photo cutout is still running', async () => {
+    let resolveCutout!: (blob: Blob) => void;
+    mockCutOutPerson.mockImplementation(
+      () =>
+        new Promise<Blob>((resolve) => {
+          resolveCutout = resolve;
+        })
+    );
+
+    const { container } = renderPage();
+
+    await waitFor(() => {
+      expect(screen.getByText('Haydrien Chin')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /^EDIT$/i }));
+
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const fakeFile = new File(['img-bytes'], 'haydrien.png', { type: 'image/png' });
+    fireEvent.change(fileInput, { target: { files: [fakeFile] } });
+
+    const processingBtn = await screen.findByRole('button', { name: /PROCESSING PHOTO\.\.\./i });
+    expect(processingBtn).toBeDisabled();
+
+    resolveCutout(new Blob(['cut-done'], { type: 'image/png' }));
+
+    await waitFor(() => {
+      const saveBtn = screen.getByRole('button', { name: /^SAVE INSTRUCTOR$/i });
+      expect(saveBtn).not.toBeDisabled();
+    });
   });
 });
