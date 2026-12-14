@@ -72,6 +72,36 @@ export interface SelfEditResponse { token: string; claims: TokenClaims; bootstra
 export interface WalkInLoginPayload { code: string; name: string }
 export interface Member { memberId: string; fullName: string; matricRaw: string; matricKey: string; nameKey: string; contact: string;
   email: string; gender: string; nationality: string; styleIds: string[]; styleNames: string[]; sourceTimestamp: string; flags: string[] }
+export interface DancerDirectoryEntry {
+  matricKey: string;
+  fullName: string;
+  eventIds: string[];
+  eventNames: string[];
+  lastEventEnd: ISODate;
+  registeredInTargetEvent: boolean;
+}
+export interface DancerProfile {
+  matricKey: string;
+  matricRaw: string;
+  fullName: string;
+  contact: string;
+  email: string;
+  gender: string;
+  nationality: string;
+  eventIds: string[];
+  eventNames: string[];
+}
+export interface DancerProfileLookup {
+  found: boolean;
+  profile?: DancerProfile;
+}
+export interface ExistingMatricConflictLatest {
+  kind: 'EXISTING_DANCER_NAME_MISMATCH';
+  existingMatricKey: string;
+  existingFullName: string;
+  existingEventIds: string[];
+  existingEventNames: string[];
+}
 export interface VideoItem extends RowMeta { styleId: string; eventId: string; sessionId: string; title: string; driveFileId: string;
   mimeType: string; sizeBytes: number; folderId: string; uploadedBy: string; source: 'upload'|'scan' }
 export interface MusicItem extends RowMeta { styleId: string; eventId: string; sessionId: string; title: string;

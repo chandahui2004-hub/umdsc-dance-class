@@ -1,11 +1,22 @@
-import { DanceStyle, EventItem, Member, TokenClaims } from '@umdsc/shared';
+import {
+  DanceStyle,
+  DancerDirectoryEntry,
+  DancerProfile,
+  DancerProfileLookup,
+  EventItem,
+  ExistingMatricConflictLatest,
+  Member,
+  TokenClaims
+} from '@umdsc/shared';
 import { Route } from '../router';
 import { Ctx, SheetPort } from '../ports';
+import type { MemberIndexRow } from '../db/db';
 import { AppError } from '../errors';
 import { signToken } from '../security/tokens';
 import { getDancerBootstrap } from './bootstrap';
 import { logAudit } from '../logic/audit';
-import { normalizeMatric, nameKey } from '../logic/normalize';
+import { safeCachePut } from '../logic/cache';
+import { fullNameMatches, normalizeMatric, nameKey } from '../logic/normalize';
 import { Field, FIELDS, matchHeaders } from '../logic/headerMatch';
 import { getEvent, readEventMembers } from './eventMembers';
 import { importEventMembers, parseColumnMap } from './eventImport';
@@ -156,6 +167,78 @@ function runMemberSync(ctx: Ctx, eventId: string, fallbackEvent: EventItem) {
   return result;
 }
 
+const PROFILE_CACHE_TTL_SEC = 60;
+
+function invalidateProfileCache(ctx: Ctx, matricKey: string): void {
+  const key = normalizeMatric(matricKey);
+  if (key) ctx.cache.remove('prof:' + key);
+}
+
+interface ConsolidatedIndexEntry {
+  matricKey: string;
+  fullName: string;
+  nameKey: string;
+  eventIds: string[];
+  lastEventEnd: string;
+  updatedAt: string;
+}
+
+function consolidateMemberIndex(rows: MemberIndexRow[]): ConsolidatedIndexEntry[] {
+  const byKey = new Map<string, ConsolidatedIndexEntry>();
+  for (const row of rows) {
+    const key = normalizeMatric(row.matricKey);
+    if (!key) continue;
+    const trimmedName = String(row.fullName || '').trim();
+    const rowEnd = row.lastEventEnd || '';
+    const rowUpd = row.updatedAt || '';
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, {
+        matricKey: key,
+        fullName: trimmedName,
+        nameKey: row.nameKey || nameKey(trimmedName),
+        eventIds: Array.from(new Set(row.eventIds || [])),
+        lastEventEnd: rowEnd,
+        updatedAt: rowUpd
+      });
+      continue;
+    }
+    existing.eventIds = Array.from(new Set([...existing.eventIds, ...(row.eventIds || [])]));
+    const isNewer =
+      rowEnd > existing.lastEventEnd ||
+      (rowEnd === existing.lastEventEnd && rowUpd > existing.updatedAt);
+    if (isNewer) {
+      if (rowEnd) existing.lastEventEnd = rowEnd;
+      if (rowUpd) existing.updatedAt = rowUpd;
+      if (trimmedName) {
+        existing.fullName = trimmedName;
+        existing.nameKey = row.nameKey || nameKey(trimmedName);
+      }
+    } else if (!existing.fullName && trimmedName) {
+      existing.fullName = trimmedName;
+      existing.nameKey = row.nameKey || nameKey(trimmedName);
+    }
+  }
+  return Array.from(byKey.values());
+}
+
+function sameTokensIgnoringSpacing(keyA: string, keyB: string): boolean {
+  if (!keyA || !keyB) return false;
+  if (keyA === keyB) return true;
+  const tokensA = keyA.split(' ').filter(Boolean);
+  const tokensB = keyB.split(' ').filter(Boolean);
+  if (tokensA.length === 0 || tokensB.length === 0) return false;
+  const usedB = new Set<number>();
+  const remA: string[] = [];
+  for (const t of tokensA) {
+    const idx = tokensB.findIndex((tb, i) => !usedB.has(i) && tb === t);
+    if (idx >= 0) usedB.add(idx);
+    else remA.push(t);
+  }
+  const remB = tokensB.filter((_, i) => !usedB.has(i));
+  return remA.join('') === remB.join('');
+}
+
 function wrapSheetWriteError(ctx: Ctx, err: unknown): never {
   if (err instanceof AppError) throw err;
   throw new AppError(
@@ -178,6 +261,142 @@ export function getMemberRoutes(): Record<string, Route> {
         if (!styleId) return members;
         const allStyles = ctx.db.styles.find(s => s.active);
         return members.filter(m => isMemberEnrolledInStyle(m, styleId, allStyles));
+      }
+    },
+
+    'members.directory': {
+      perm: 'members.view',
+      write: false,
+      handler: (ctx, _auth, payload: any): DancerDirectoryEntry[] => {
+        const consolidated = consolidateMemberIndex(ctx.db.memberIndex.find(m => m.active));
+        const events = ctx.db.events.find(e => e.active);
+        const eventById = new Map(events.map(e => [e.id, e]));
+
+        const targetActiveMatrics = new Set<string>();
+        const targetEventId = String(payload?.eventId || '').trim();
+        if (targetEventId) {
+          const targetEvent = eventById.get(targetEventId);
+          if (targetEvent) {
+            try {
+              for (const m of readEventMembers(ctx, targetEvent).filter(isActiveMember)) {
+                const mk = normalizeMatric(m.matricKey || m.matricRaw);
+                if (mk) targetActiveMatrics.add(mk);
+              }
+            } catch {
+              // An unreadable target Members sheet must never crash directory listing
+            }
+          }
+        }
+
+        return consolidated
+          .map<DancerDirectoryEntry>(entry => ({
+            matricKey: entry.matricKey,
+            fullName: entry.fullName,
+            eventIds: entry.eventIds,
+            eventNames: entry.eventIds
+              .map(id => eventById.get(id)?.name)
+              .filter((name): name is string => Boolean(name)),
+            lastEventEnd: entry.lastEventEnd,
+            registeredInTargetEvent: targetEventId ? targetActiveMatrics.has(entry.matricKey) : false
+          }))
+          .sort(
+            (a, b) =>
+              a.fullName.localeCompare(b.fullName, undefined, { sensitivity: 'base' }) ||
+              a.matricKey.localeCompare(b.matricKey)
+          );
+      }
+    },
+
+    'members.lookupProfile': {
+      perm: 'members.view',
+      write: false,
+      handler: (ctx, _auth, payload: any): DancerProfileLookup => {
+        const raw = String(payload?.matricKey || payload?.matricRaw || '').trim();
+        const key = normalizeMatric(raw);
+        if (!key) {
+          throw new AppError('VALIDATION', 'Enter a valid matric number');
+        }
+
+        const matchingRows = ctx.db.memberIndex.find(
+          m => m.active && normalizeMatric(m.matricKey) === key
+        );
+        if (matchingRows.length === 0) {
+          return { found: false };
+        }
+
+        const cacheKey = 'prof:' + key;
+        const cached = ctx.cache.get(cacheKey);
+        if (cached) {
+          try {
+            const profile = JSON.parse(cached) as DancerProfile;
+            if (profile && profile.matricKey === key) {
+              return { found: true, profile };
+            }
+          } catch {
+            // Ignore corrupt cache value and recompute
+          }
+        }
+
+        const entry = consolidateMemberIndex(matchingRows)[0];
+        const events = ctx.db.events.find(e => e.active);
+        const eventById = new Map(events.map(e => [e.id, e]));
+        const eventNames = entry.eventIds
+          .map(id => eventById.get(id)?.name)
+          .filter((name): name is string => Boolean(name));
+
+        const orderedEvents = entry.eventIds
+          .map(id => eventById.get(id))
+          .filter((ev): ev is EventItem => Boolean(ev))
+          .sort(
+            (a, b) =>
+              (b.endDate || '').localeCompare(a.endDate || '') ||
+              (b.updatedAt || '').localeCompare(a.updatedAt || '') ||
+              (b.startDate || '').localeCompare(a.startDate || '')
+          );
+
+        let bestMatch: Member | undefined;
+        for (const ev of orderedEvents) {
+          let members: Member[];
+          try {
+            members = readEventMembers(ctx, ev);
+          } catch {
+            continue;
+          }
+          const activeMatch = members.find(
+            m => isActiveMember(m) && normalizeMatric(m.matricKey || m.matricRaw) === key
+          );
+          if (!activeMatch) continue;
+          if (!bestMatch) {
+            bestMatch = { ...activeMatch };
+          } else {
+            const cur: Member = bestMatch;
+            bestMatch = {
+              ...cur,
+              matricRaw: cur.matricRaw || activeMatch.matricRaw,
+              fullName: cur.fullName || activeMatch.fullName,
+              contact: cur.contact || activeMatch.contact,
+              email: cur.email || activeMatch.email,
+              gender: cur.gender || activeMatch.gender,
+              nationality: cur.nationality || activeMatch.nationality
+            };
+          }
+          if (bestMatch.contact && bestMatch.email) break;
+        }
+
+        const profile: DancerProfile = {
+          matricKey: key,
+          matricRaw: bestMatch?.matricRaw || key,
+          fullName: bestMatch?.fullName || entry.fullName,
+          contact: bestMatch?.contact || '',
+          email: bestMatch?.email || '',
+          gender: bestMatch?.gender || '',
+          nationality: bestMatch?.nationality || '',
+          eventIds: entry.eventIds,
+          eventNames
+        };
+
+        safeCachePut(ctx.cache, cacheKey, JSON.stringify(profile), PROFILE_CACHE_TTL_SEC);
+        return { found: true, profile };
       }
     },
 
@@ -211,13 +430,45 @@ export function getMemberRoutes(): Record<string, Route> {
         validateContactOrEmail('email', email);
 
         const activeMembers = readEventMembers(ctx, event).filter(isActiveMember);
-        if (activeMembers.some(m => m.matricKey === matricKey)) {
+        if (activeMembers.some(m => normalizeMatric(m.matricKey || m.matricRaw) === matricKey)) {
           throw new AppError('VALIDATION', `Matric ${matricRaw} is already registered in ${event.name}`);
         }
 
-        const signIn = ctx.db.memberIndex.find(m => m.matricKey === matricKey && m.active)[0];
-        if (signIn && signIn.eventIds.length > 0 && signIn.nameKey !== nameKey(fullName)) {
-          throw new AppError('VALIDATION', `Matric ${matricRaw} already belongs to ${signIn.fullName}`);
+        const matchingIndexRows = ctx.db.memberIndex.find(
+          m => m.active && normalizeMatric(m.matricKey) === matricKey
+        );
+        const signIn = matchingIndexRows.length > 0 ? consolidateMemberIndex(matchingIndexRows)[0] : undefined;
+        const isReturning = Boolean(signIn && signIn.eventIds.length > 0);
+        if (signIn && signIn.eventIds.length > 0) {
+          const isConfirmedExisting = Boolean(payload?.linkExisting);
+          const incomingNameKey = nameKey(fullName);
+          const isFuzzyNameMatch = matchingIndexRows.some(row => {
+            const rowNameKey = row.nameKey || nameKey(row.fullName);
+            return (
+              rowNameKey === incomingNameKey ||
+              sameTokensIgnoringSpacing(rowNameKey, incomingNameKey) ||
+              fullNameMatches(fullName, row.fullName)
+            );
+          });
+          if (!isConfirmedExisting && !isFuzzyNameMatch) {
+            const eventNameById = new Map(ctx.db.events.find(e => e.active).map(e => [e.id, e.name]));
+            const existingEventNames = signIn.eventIds
+              .map(id => eventNameById.get(id))
+              .filter((name): name is string => Boolean(name));
+            const latest: ExistingMatricConflictLatest = {
+              kind: 'EXISTING_DANCER_NAME_MISMATCH',
+              existingMatricKey: signIn.matricKey,
+              existingFullName: signIn.fullName,
+              existingEventIds: signIn.eventIds,
+              existingEventNames
+            };
+            throw new AppError(
+              'VALIDATION',
+              `Matric ${matricRaw} already belongs to ${signIn.fullName}`,
+              false,
+              latest
+            );
+          }
         }
 
         let styleIds: string[];
@@ -319,8 +570,12 @@ export function getMemberRoutes(): Record<string, Route> {
         }
 
         const result = runMemberSync(ctx, event.id, event);
+        invalidateProfileCache(ctx, matricKey);
         const memberId = 'M-' + matricKey;
-        logAudit(ctx, actor, 'members.add', memberId, `Added ${fullName} (${matricRaw}) to ${event.name} [${styleIds.join(',')}]`);
+        const auditDetail = isReturning
+          ? `Added returning dancer ${fullName} (${matricRaw}) to ${event.name} [${styleIds.join(',')}]`
+          : `Added ${fullName} (${matricRaw}) to ${event.name} [${styleIds.join(',')}]`;
+        logAudit(ctx, actor, 'members.add', memberId, auditDetail);
         return { memberId, result };
       }
     },
@@ -408,6 +663,7 @@ export function getMemberRoutes(): Record<string, Route> {
             wrapSheetWriteError(ctx, err);
           }
           const result = runMemberSync(ctx, event.id, event);
+          invalidateProfileCache(ctx, member.matricKey);
           logAudit(
             ctx,
             actor,
@@ -498,6 +754,8 @@ export function getMemberRoutes(): Record<string, Route> {
         const result = runMemberSync(ctx, event.id, event);
 
         const matric = changes.find(c => c.field === 'matric');
+        invalidateProfileCache(ctx, member.matricKey);
+        if (matric) invalidateProfileCache(ctx, matric.value);
         const newMemberId = matric ? 'M-' + normalizeMatric(matric.value) : memberId;
         const editedParts = [...changes.map(c => c.label), ...(hasStyleEdit ? ['classes'] : [])];
         logAudit(
@@ -547,6 +805,7 @@ export function getMemberRoutes(): Record<string, Route> {
         }
 
         const result = runMemberSync(ctx, event.id, event);
+        invalidateProfileCache(ctx, matricKey);
         const actor = auth?.claims.sub || 'system';
         logAudit(
           ctx,
@@ -674,6 +933,8 @@ export function getMemberRoutes(): Record<string, Route> {
         // Invalidate member index and bootstrap caches for both old and new keys
         ctx.cache.remove('mi:' + oldMatricKey);
         ctx.cache.remove('mi:' + newMatricKey);
+        invalidateProfileCache(ctx, oldMatricKey);
+        invalidateProfileCache(ctx, newMatricKey);
         const dv = Number(ctx.props.get('DATA_VERSION') || 1);
         ctx.cache.remove(`boot:dancer:${oldMatricKey}:${dv}`);
         ctx.cache.remove(`boot:dancer:${newMatricKey}:${dv}`);

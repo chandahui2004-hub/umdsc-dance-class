@@ -11,7 +11,12 @@ import { readEventMembers, dancerStylesInEvent } from '../../src/features/eventM
 import { importEventMembers } from '../../src/features/eventImport';
 import { FULL_HOUSE_CLOSED_MESSAGE } from '../../src/features/formGating';
 import { seedEvent, seedSourceSheet } from '../fixtures/events';
-import { EventItem } from '@umdsc/shared';
+import {
+  DancerDirectoryEntry,
+  DancerProfileLookup,
+  EventItem,
+  ExistingMatricConflictLatest
+} from '@umdsc/shared';
 
 const nodeHmac: Hmac = (key: string, message: string) => {
   return new Uint8Array(crypto.createHmac('sha256', key).update(message).digest());
@@ -770,6 +775,690 @@ describe('Feature: Members (features/members)', () => {
           ]
         });
         expect(dancerStylesInEvent(ctx, ev, '22009999')).toEqual([]);
+      });
+    });
+
+    describe('members.directory', () => {
+      it('returns deduplicated active MemberIndex entries across active and archived events, sorted alphabetically with eventNames', () => {
+        const archivedEvent = seedEvent(ctx, {
+          name: 'AUG ARCHIVED WORKSHOP',
+          status: 'archived',
+          startDate: '2026-08-01',
+          endDate: '2026-08-31',
+          styleIds: ['st_popping'],
+          members: [
+            { matricKey: '23005147', matricRaw: '23005147/1', fullName: 'Chan Da Hui', styleIds: ['st_popping'] }
+          ]
+        });
+        const novEvent = seedEvent(ctx, {
+          name: 'NOV CLASS',
+          status: 'active',
+          startDate: '2026-11-01',
+          endDate: '2026-11-30',
+          styleIds: ['st_hiphop'],
+          members: [
+            { matricKey: '23005147', matricRaw: '23005147', fullName: 'Chan Da Hui', styleIds: ['st_hiphop'] }
+          ]
+        });
+
+        // Duplicate MemberIndex rows for same dancer (including format variant) + an inactive row + case-mixed name
+        ctx.db.memberIndex.insert(
+          {
+            matricKey: '23005147',
+            nameKey: 'chan da hui',
+            fullName: 'Chan Da Hui (Old)',
+            eventIds: [archivedEvent.id],
+            lastEventEnd: '2026-08-31'
+          },
+          'system',
+          ctx.now()
+        );
+        ctx.db.memberIndex.insert(
+          {
+            matricKey: '23005147/1',
+            nameKey: 'chan da hui',
+            fullName: 'Chan Da Hui',
+            eventIds: [novEvent.id],
+            lastEventEnd: '2026-11-30'
+          },
+          'system',
+          ctx.now()
+        );
+        ctx.db.memberIndex.insert(
+          {
+            matricKey: '24009999',
+            nameKey: 'aaron lim',
+            fullName: 'aaron lim',
+            eventIds: [archivedEvent.id],
+            lastEventEnd: '2026-08-31'
+          },
+          'system',
+          ctx.now()
+        );
+        const inactiveRow = ctx.db.memberIndex.insert(
+          {
+            matricKey: '24008888',
+            nameKey: 'ghost dancer',
+            fullName: 'Ghost Dancer',
+            eventIds: [archivedEvent.id],
+            lastEventEnd: '2026-08-31'
+          },
+          'system',
+          ctx.now()
+        );
+        ctx.db.memberIndex.deactivate(inactiveRow.id, inactiveRow.version, 'system', ctx.now());
+
+        const res = call('members.directory', {});
+        expect(res.ok, JSON.stringify(res)).toBe(true);
+        if (res.ok) {
+          const entries = res.data as DancerDirectoryEntry[];
+          // Sorted alphabetically case-insensitive: aaron lim, Alice Tan, Chan Da Hui (Ghost Dancer excluded)
+          expect(entries.map(e => e.fullName)).toEqual(['aaron lim', 'Alice Tan', 'Chan Da Hui']);
+          const chan = entries.find(e => e.matricKey === '23005147')!;
+          expect(chan).toBeTruthy();
+          expect(chan.eventIds.sort()).toEqual([archivedEvent.id, novEvent.id].sort());
+          expect(chan.eventNames.sort()).toEqual(['AUG ARCHIVED WORKSHOP', 'NOV CLASS']);
+          expect(chan.lastEventEnd).toBe('2026-11-30');
+          // When eventId is omitted, registeredInTargetEvent is false for everyone
+          expect(entries.every(e => e.registeredInTargetEvent === false)).toBe(true);
+        }
+      });
+
+      it('flags registeredInTargetEvent only for active members of the requested target event', () => {
+        const archivedEvent = seedEvent(ctx, {
+          name: 'SEP ARCHIVED',
+          status: 'archived',
+          startDate: '2026-09-01',
+          endDate: '2026-09-30',
+          styleIds: ['st_popping'],
+          members: [
+            { matricKey: '23005147', fullName: 'Chan Da Hui', styleIds: ['st_popping'] },
+            { matricKey: '23006666', fullName: 'Removed From Target', styleIds: ['st_popping'] }
+          ]
+        });
+        const targetEvent = seedEvent(ctx, {
+          name: 'DEC TARGET',
+          status: 'active',
+          startDate: '2026-12-01',
+          endDate: '2026-12-31',
+          styleIds: ['st_popping'],
+          members: [
+            { matricKey: '22001111', fullName: 'Alice Tan', styleIds: ['st_popping'] },
+            { matricKey: '23006666', fullName: 'Removed From Target', styleIds: ['st_popping'], flags: ['removed-from-form'] }
+          ]
+        });
+        ctx.db.memberIndex.insert(
+          { matricKey: '23005147', nameKey: 'chan da hui', fullName: 'Chan Da Hui', eventIds: [archivedEvent.id], lastEventEnd: '2026-09-30' },
+          'system',
+          ctx.now()
+        );
+        ctx.db.memberIndex.insert(
+          { matricKey: '23006666', nameKey: 'removed from target', fullName: 'Removed From Target', eventIds: [archivedEvent.id, targetEvent.id], lastEventEnd: '2026-12-31' },
+          'system',
+          ctx.now()
+        );
+
+        const res = call('members.directory', { eventId: targetEvent.id });
+        expect(res.ok, JSON.stringify(res)).toBe(true);
+        if (res.ok) {
+          const entries = res.data as DancerDirectoryEntry[];
+          expect(entries.find(e => e.matricKey === '22001111')?.registeredInTargetEvent).toBe(true);
+          expect(entries.find(e => e.matricKey === '23005147')?.registeredInTargetEvent).toBe(false);
+          expect(entries.find(e => e.matricKey === '23006666')?.registeredInTargetEvent).toBe(false);
+        }
+      });
+
+      it('does not crash when the target event Members spreadsheet throws on read', () => {
+        const brokenTarget = seedEvent(ctx, {
+          name: 'BROKEN TARGET',
+          status: 'active',
+          membersSpreadsheetId: 'ss_broken_target'
+        });
+        const origOpen = ctx.drive.openSpreadsheet.bind(ctx.drive);
+        ctx.drive.openSpreadsheet = (id: string) => {
+          if (id === 'ss_broken_target') throw new Error('Spreadsheet deleted');
+          return origOpen(id);
+        };
+
+        const res = call('members.directory', { eventId: brokenTarget.id });
+        expect(res.ok, JSON.stringify(res)).toBe(true);
+        if (res.ok) {
+          const entries = res.data as DancerDirectoryEntry[];
+          expect(entries.find(e => e.matricKey === '22001111')?.registeredInTargetEvent).toBe(false);
+        }
+      });
+    });
+
+    describe('members.lookupProfile', () => {
+      it('normalizes matric variants and resolves full profile from the newest event sheet first', () => {
+        const olderEvent = seedEvent(ctx, {
+          name: 'AUG ARCHIVED',
+          status: 'archived',
+          startDate: '2026-08-01',
+          endDate: '2026-08-31',
+          members: [
+            {
+              matricKey: '23005147',
+              matricRaw: '23005147',
+              fullName: 'Chan Da Hui',
+              contact: '0111111111',
+              email: 'old@test.com',
+              gender: 'Female',
+              nationality: 'Malaysian'
+            }
+          ]
+        });
+        const newerEvent = seedEvent(ctx, {
+          name: 'NOV ACTIVE',
+          status: 'active',
+          startDate: '2026-11-01',
+          endDate: '2026-11-30',
+          members: [
+            {
+              matricKey: '23005147',
+              matricRaw: '23005147/1',
+              fullName: 'Chan Da Hui',
+              contact: '0199999999',
+              email: 'new@test.com',
+              gender: 'Female',
+              nationality: 'Malaysian'
+            }
+          ]
+        });
+        ctx.db.memberIndex.insert(
+          {
+            matricKey: '23005147',
+            nameKey: 'chan da hui',
+            fullName: 'Chan Da Hui',
+            eventIds: [olderEvent.id, newerEvent.id],
+            lastEventEnd: '2026-11-30'
+          },
+          'system',
+          ctx.now()
+        );
+
+        for (const variant of [
+          { matricRaw: '23005147/1' },
+          { matricRaw: '2300-5147' },
+          { matricKey: '23005147' }
+        ]) {
+          const res = call('members.lookupProfile', variant);
+          expect(res.ok, JSON.stringify(res)).toBe(true);
+          if (res.ok) {
+            const data = res.data as DancerProfileLookup;
+            expect(data.found).toBe(true);
+            expect(data.profile).toEqual({
+              matricKey: '23005147',
+              matricRaw: '23005147/1',
+              fullName: 'Chan Da Hui',
+              contact: '0199999999',
+              email: 'new@test.com',
+              gender: 'Female',
+              nationality: 'Malaysian',
+              eventIds: [olderEvent.id, newerEvent.id],
+              eventNames: ['AUG ARCHIVED', 'NOV ACTIVE']
+            });
+          }
+        }
+      });
+
+      it('falls through to older readable event when newest sheet is unreadable, and falls back to MemberIndex when none are readable', () => {
+        const readableOlder = seedEvent(ctx, {
+          name: 'JUL OLD EVENT',
+          status: 'archived',
+          startDate: '2026-07-01',
+          endDate: '2026-07-31',
+          members: [
+            {
+              matricKey: '23005147',
+              matricRaw: '23005147/1',
+              fullName: 'Chan Da Hui',
+              contact: '0123334444',
+              email: 'chan@test.com',
+              gender: 'Female',
+              nationality: 'Malaysian'
+            }
+          ]
+        });
+        const brokenNewer = seedEvent(ctx, {
+          name: 'DEC BROKEN EVENT',
+          status: 'archived',
+          startDate: '2026-12-01',
+          endDate: '2026-12-31',
+          membersSpreadsheetId: 'ss_unreadable_newest'
+        });
+        const wipedOnly = seedEvent(ctx, {
+          name: '2022 RETENTION WIPED',
+          status: 'archived',
+          startDate: '2022-01-01',
+          endDate: '2022-01-31',
+          members: [
+            {
+              memberId: 'X-001',
+              matricKey: '',
+              matricRaw: '',
+              fullName: 'Removed dancer',
+              contact: '',
+              email: ''
+            }
+          ]
+        });
+
+        ctx.db.memberIndex.insert(
+          {
+            matricKey: '23005147',
+            nameKey: 'chan da hui',
+            fullName: 'Chan Da Hui',
+            eventIds: [readableOlder.id, brokenNewer.id],
+            lastEventEnd: '2026-12-31'
+          },
+          'system',
+          ctx.now()
+        );
+        ctx.db.memberIndex.insert(
+          {
+            matricKey: '21009999',
+            nameKey: 'alumni dancer',
+            fullName: 'Alumni Dancer',
+            eventIds: [wipedOnly.id],
+            lastEventEnd: '2022-01-31'
+          },
+          'system',
+          ctx.now()
+        );
+
+        const origOpen = ctx.drive.openSpreadsheet.bind(ctx.drive);
+        ctx.drive.openSpreadsheet = (id: string) => {
+          if (id === 'ss_unreadable_newest') throw new Error('Access denied or file deleted');
+          return origOpen(id);
+        };
+
+        // Case 1: Newest throws -> falls through cleanly to readableOlder
+        const fellThrough = call('members.lookupProfile', { matricRaw: '23005147/1' });
+        expect(fellThrough.ok, JSON.stringify(fellThrough)).toBe(true);
+        if (fellThrough.ok) {
+          const data = fellThrough.data as DancerProfileLookup;
+          expect(data.found).toBe(true);
+          expect(data.profile?.contact).toBe('0123334444');
+          expect(data.profile?.email).toBe('chan@test.com');
+        }
+
+        // Case 2: Only retention-wiped event -> falls back cleanly to MemberIndex
+        const fallback = call('members.lookupProfile', { matricKey: '21009999' });
+        expect(fallback.ok, JSON.stringify(fallback)).toBe(true);
+        if (fallback.ok) {
+          const data = fallback.data as DancerProfileLookup;
+          expect(data.found).toBe(true);
+          expect(data.profile).toEqual({
+            matricKey: '21009999',
+            matricRaw: '21009999',
+            fullName: 'Alumni Dancer',
+            contact: '',
+            email: '',
+            gender: '',
+            nationality: '',
+            eventIds: [wipedOnly.id],
+            eventNames: ['2022 RETENTION WIPED']
+          });
+        }
+      });
+
+      it('returns { found: false } for unknown matric and VALIDATION for empty/invalid matric', () => {
+        const missing = call('members.lookupProfile', { matricRaw: '99999999' });
+        expect(missing.ok, JSON.stringify(missing)).toBe(true);
+        if (missing.ok) {
+          expect(missing.data).toEqual({ found: false });
+        }
+
+        for (const bad of [{}, { matricRaw: '   ' }, { matricKey: '---' }, { matricRaw: '/1' }]) {
+          const err = call('members.lookupProfile', bad);
+          expect(err.ok).toBe(false);
+          if (!err.ok) {
+            expect(err.error.code).toBe('VALIDATION');
+          }
+        }
+      });
+
+      it('caches resolved profile in ctx.cache (prof:<matricKey>) and invalidates on members.edit, members.add, members.remove, and members.selfEdit', () => {
+        // Warm cache for Alice (22001111)
+        const first = call('members.lookupProfile', { matricKey: '22001111' });
+        expect(first.ok, JSON.stringify(first)).toBe(true);
+        if (first.ok) {
+          expect((first.data as DancerProfileLookup).profile?.contact).toBe('0123456789');
+          expect((first.data as DancerProfileLookup).profile?.email).toBe('alice@test.com');
+        }
+        expect(ctx.cache.get('prof:22001111')).not.toBeNull();
+
+        // 1. members.edit updates phone & email -> cache invalidated, next lookup reflects immediately
+        const editRes = call('members.edit', {
+          eventId: multiEvent.id,
+          memberId: 'M-22001111',
+          contact: '0177778888',
+          email: 'alice.new@test.com'
+        });
+        expect(editRes.ok, JSON.stringify(editRes)).toBe(true);
+        expect(ctx.cache.get('prof:22001111')).toBeNull();
+
+        const afterEdit = call('members.lookupProfile', { matricKey: '22001111' });
+        expect(afterEdit.ok).toBe(true);
+        if (afterEdit.ok) {
+          expect((afterEdit.data as DancerProfileLookup).profile?.contact).toBe('0177778888');
+          expect((afterEdit.data as DancerProfileLookup).profile?.email).toBe('alice.new@test.com');
+        }
+        expect(ctx.cache.get('prof:22001111')).not.toBeNull();
+
+        // 2. members.add into a second event invalidates prof:22001111
+        const secondSrcId = seedSourceSheet(ctx, [HEADERS]);
+        const secondEvRes = call('events.create', {
+          name: 'NOV SECOND EVENT',
+          type: 'monthly',
+          startDate: '2026-11-01',
+          endDate: '2026-11-30',
+          sheetUrl: `https://docs.google.com/spreadsheets/d/${secondSrcId}/edit`,
+          columnMap: { fullName: 1, matric: 2, contact: 3, email: 4, gender: null, nationality: null },
+          classIndex: 5,
+          styleIds: ['st_hiphop'],
+          sessions: []
+        });
+        expect(secondEvRes.ok).toBe(true);
+        const secondEvent = ((secondEvRes as any).data as any).event as EventItem;
+
+        const addRes = call('members.add', {
+          eventId: secondEvent.id,
+          fullName: 'Alice Tan',
+          matricRaw: '22001111',
+          contact: '0188889999',
+          email: 'alice.nov@test.com',
+          styleIds: ['st_hiphop']
+        });
+        expect(addRes.ok, JSON.stringify(addRes)).toBe(true);
+        expect(ctx.cache.get('prof:22001111')).toBeNull();
+
+        const afterAdd = call('members.lookupProfile', { matricKey: '22001111' });
+        expect(afterAdd.ok).toBe(true);
+        if (afterAdd.ok) {
+          expect((afterAdd.data as DancerProfileLookup).profile?.contact).toBe('0188889999');
+          expect((afterAdd.data as DancerProfileLookup).profile?.eventIds).toContain(secondEvent.id);
+        }
+        expect(ctx.cache.get('prof:22001111')).not.toBeNull();
+
+        // 3. members.remove invalidates prof:22001111
+        const removeRes = call('members.remove', { eventId: secondEvent.id, memberId: 'M-22001111' });
+        expect(removeRes.ok).toBe(true);
+        expect(ctx.cache.get('prof:22001111')).toBeNull();
+
+        // Re-warm cache and verify members.selfEdit invalidates both old and new prof keys
+        const beforeSelf = call('members.lookupProfile', { matricKey: '22001111' });
+        expect(beforeSelf.ok).toBe(true);
+        expect(ctx.cache.get('prof:22001111')).not.toBeNull();
+        ctx.cache.put('prof:22009876', JSON.stringify({ stale: true }), 60);
+
+        const dancerToken = signToken(
+          {
+            sub: 'M-22001111',
+            role: 'dancer',
+            name: 'Alice Tan',
+            exp: Math.floor(ctx.now().getTime() / 1000) + 3600,
+            pv: 1,
+            perms: { 'calendar.view': '*' }
+          },
+          secrets.tokenSecret,
+          secrets.hmac
+        );
+        const selfRes = handleRequest(
+          {
+            action: 'members.selfEdit',
+            token: dancerToken,
+            payload: { fullName: 'Alice Tan Self', matric: '22009876' }
+          },
+          ctx,
+          secrets
+        );
+        expect(selfRes.ok, JSON.stringify(selfRes)).toBe(true);
+        expect(ctx.cache.get('prof:22001111')).toBeNull();
+        expect(ctx.cache.get('prof:22009876')).toBeNull();
+      });
+    });
+
+    describe('members.add returning dancers', () => {
+      it('enrolls a returning dancer from an archived event on fuzzy name/case/spacing/word-order/typo matches without touching the previous event sheet', () => {
+        const archivedSrcId = seedSourceSheet(ctx, [
+          HEADERS,
+          ['2026-08-01 10:00:00', 'Chan Da Hui', '23005147', '0121112222', 'chan@test.com', 'Popping'],
+          ['2026-08-01 10:05:00', 'Sarah Binti Ahmad', '23005200', '0123334444', 'sarah@test.com', 'Popping']
+        ]);
+        const archivedCreate = call('events.create', {
+          name: 'AUG ARCHIVED CLASS',
+          type: 'monthly',
+          startDate: '2026-08-01',
+          endDate: '2026-08-31',
+          sheetUrl: `https://docs.google.com/spreadsheets/d/${archivedSrcId}/edit`,
+          columnMap: { fullName: 1, matric: 2, contact: 3, email: 4, gender: null, nationality: null },
+          classIndex: 5,
+          styleIds: ['st_popping'],
+          sessions: []
+        });
+        expect(archivedCreate.ok, JSON.stringify(archivedCreate)).toBe(true);
+        const archivedEvent = ((archivedCreate as any).data as any).event as EventItem;
+        const archRes = call('events.archive', { id: archivedEvent.id, version: archivedEvent.version });
+        expect(archRes.ok).toBe(true);
+
+        const archivedRowsBefore = sourceTab(archivedSrcId).getDisplayValues();
+
+        // 1. Uppercase + matric /1 suffix ("CHAN DA HUI" with "23005147/1")
+        const addChan = call('members.add', {
+          eventId: multiEvent.id,
+          fullName: 'CHAN DA HUI',
+          matricRaw: '23005147/1',
+          contact: '0198887777',
+          email: 'chan.new@test.com',
+          styleIds: ['st_hiphop']
+        });
+        expect(addChan.ok, JSON.stringify(addChan)).toBe(true);
+
+        // 2. 1-char typo + binti omission ("Sarah Ahmed" for "Sarah Binti Ahmad")
+        const addSarah = call('members.add', {
+          eventId: multiEvent.id,
+          fullName: 'Sarah Ahmed',
+          matricRaw: '2300-5200',
+          contact: '0195556666',
+          email: 'sarah.new@test.com',
+          styleIds: ['st_popping']
+        });
+        expect(addSarah.ok, JSON.stringify(addSarah)).toBe(true);
+
+        // 3. Compact spacing ("Chan DaHui") & word-order ("Da Hui Chan") into additional active events
+        const thirdSrcId = seedSourceSheet(ctx, [HEADERS]);
+        const thirdEvRes = call('events.create', {
+          name: 'NOV WORKSHOP',
+          type: 'workshop',
+          startDate: '2026-11-01',
+          endDate: '2026-11-30',
+          sheetUrl: `https://docs.google.com/spreadsheets/d/${thirdSrcId}/edit`,
+          columnMap: { fullName: 1, matric: 2, contact: 3, email: 4, gender: null, nationality: null },
+          classIndex: 5,
+          styleIds: ['st_locking'],
+          sessions: []
+        });
+        expect(thirdEvRes.ok).toBe(true);
+        const thirdEv = ((thirdEvRes as any).data as any).event as EventItem;
+        const addCompact = call('members.add', {
+          eventId: thirdEv.id,
+          fullName: 'Chan DaHui',
+          matricRaw: '2300-5147',
+          styleIds: ['st_locking']
+        });
+        expect(addCompact.ok, JSON.stringify(addCompact)).toBe(true);
+
+        const fourthSrcId = seedSourceSheet(ctx, [HEADERS]);
+        const fourthEvRes = call('events.create', {
+          name: 'DEC WORKSHOP',
+          type: 'workshop',
+          startDate: '2026-12-01',
+          endDate: '2026-12-31',
+          sheetUrl: `https://docs.google.com/spreadsheets/d/${fourthSrcId}/edit`,
+          columnMap: { fullName: 1, matric: 2, contact: 3, email: 4, gender: null, nationality: null },
+          classIndex: 5,
+          styleIds: ['st_locking'],
+          sessions: []
+        });
+        expect(fourthEvRes.ok).toBe(true);
+        const fourthEv = ((fourthEvRes as any).data as any).event as EventItem;
+        const addReordered = call('members.add', {
+          eventId: fourthEv.id,
+          fullName: 'Da Hui Chan',
+          matricRaw: '23005147',
+          styleIds: ['st_locking']
+        });
+        expect(addReordered.ok, JSON.stringify(addReordered)).toBe(true);
+
+        // Previous archived event's response sheet rows are COMPLETELY unchanged!
+        expect(sourceTab(archivedSrcId).getDisplayValues()).toEqual(archivedRowsBefore);
+
+        // Target event response sheet got Chan Da Hui
+        const targetRows = sourceTab(multiSourceId).getDisplayValues();
+        expect(targetRows.some(r => r[1] === 'CHAN DA HUI' && r[2] === '23005147/1')).toBe(true);
+
+        // MemberIndex merged all eventIds and eventStyles cleanly
+        const miChan = ctx.db.memberIndex.find(m => m.matricKey === '23005147' && m.active)[0];
+        expect(miChan).toBeTruthy();
+        expect(miChan.eventIds).toEqual(expect.arrayContaining([archivedEvent.id, multiEvent.id, thirdEv.id, fourthEv.id]));
+        expect(miChan.eventStyles?.[archivedEvent.id]).toEqual(['st_popping']);
+        expect(miChan.eventStyles?.[multiEvent.id]).toEqual(['st_hiphop']);
+        expect(miChan.eventStyles?.[thirdEv.id]).toEqual(['st_locking']);
+        expect(miChan.eventStyles?.[fourthEv.id]).toEqual(['st_locking']);
+
+        // AuditLog recorded returning dancer enrollment
+        const audits = ctx.db.auditLog.find(a => a.action === 'members.add' && a.target === 'M-23005147');
+        expect(audits.some(a => a.detail.startsWith('Added returning dancer CHAN DA HUI (23005147/1)'))).toBe(true);
+      });
+
+      it('enrolls a returning dancer with linkExisting: true even when the name differs substantially, without modifying prior event sheet', () => {
+        const prevSrcId = seedSourceSheet(ctx, [
+          HEADERS,
+          ['2026-09-01 10:00:00', 'Chan Da Hui', '23005147', '0121112222', 'chan@test.com', 'Popping']
+        ]);
+        const prevEvRes = call('events.create', {
+          name: 'SEP CLASS',
+          type: 'monthly',
+          startDate: '2026-09-01',
+          endDate: '2026-09-30',
+          sheetUrl: `https://docs.google.com/spreadsheets/d/${prevSrcId}/edit`,
+          columnMap: { fullName: 1, matric: 2, contact: 3, email: 4, gender: null, nationality: null },
+          classIndex: 5,
+          styleIds: ['st_popping'],
+          sessions: []
+        });
+        expect(prevEvRes.ok).toBe(true);
+        const prevEv = ((prevEvRes as any).data as any).event as EventItem;
+        const prevRowsBefore = sourceTab(prevSrcId).getDisplayValues();
+
+        const res = call('members.add', {
+          eventId: multiEvent.id,
+          fullName: 'Sunny Chan',
+          matricRaw: '23005147/1',
+          contact: '0197776666',
+          email: 'sunny@test.com',
+          styleIds: ['st_hiphop'],
+          linkExisting: true
+        });
+        expect(res.ok, JSON.stringify(res)).toBe(true);
+
+        // Prior event sheet completely untouched
+        expect(sourceTab(prevSrcId).getDisplayValues()).toEqual(prevRowsBefore);
+
+        // Target event response sheet has the new enrollment
+        expect(sourceTab(multiSourceId).getDisplayValues().some(r => r[1] === 'Sunny Chan' && r[2] === '23005147/1')).toBe(true);
+
+        // MemberIndex merges both events and styles
+        const mi = ctx.db.memberIndex.find(m => m.matricKey === '23005147' && m.active)[0];
+        expect(mi.eventIds).toEqual(expect.arrayContaining([prevEv.id, multiEvent.id]));
+        expect(mi.eventStyles?.[prevEv.id]).toEqual(['st_popping']);
+        expect(mi.eventStyles?.[multiEvent.id]).toEqual(['st_hiphop']);
+
+        // AuditLog mentions returning dancer
+        const audit = ctx.db.auditLog.find(a => a.action === 'members.add' && a.target === 'M-23005147').pop();
+        expect(audit?.detail).toContain('Added returning dancer Sunny Chan (23005147/1)');
+      });
+
+      it('rejects an unrelated name when linkExisting is false/omitted with structured EXISTING_DANCER_NAME_MISMATCH latest payload', () => {
+        const prevEv = seedEvent(ctx, {
+          name: 'SEP ARCHIVED CLASS',
+          status: 'archived',
+          startDate: '2026-09-01',
+          endDate: '2026-09-30'
+        });
+        ctx.db.memberIndex.insert(
+          {
+            matricKey: '23005147',
+            nameKey: 'chan da hui',
+            fullName: 'Chan Da Hui',
+            eventIds: [prevEv.id],
+            lastEventEnd: '2026-09-30'
+          },
+          'system',
+          ctx.now()
+        );
+
+        const res = call('members.add', {
+          eventId: multiEvent.id,
+          fullName: 'Tan Mei Ling',
+          matricRaw: '23005147/1',
+          styleIds: ['st_hiphop'],
+          linkExisting: false
+        });
+        expect(res.ok).toBe(false);
+        if (!res.ok) {
+          expect(res.error.code).toBe('VALIDATION');
+          expect(res.error.message).toContain('already belongs to Chan Da Hui');
+          expect(res.error.latest).toEqual({
+            kind: 'EXISTING_DANCER_NAME_MISMATCH',
+            existingMatricKey: '23005147',
+            existingFullName: 'Chan Da Hui',
+            existingEventIds: [prevEv.id],
+            existingEventNames: ['SEP ARCHIVED CLASS']
+          } satisfies ExistingMatricConflictLatest);
+        }
+      });
+
+      it('still blocks duplicate enrollment into the same target active event even when linkExisting: true', () => {
+        const res = call('members.add', {
+          eventId: multiEvent.id,
+          fullName: 'Alice Tan',
+          matricRaw: '22001111/1',
+          styleIds: ['st_hiphop'],
+          linkExisting: true
+        });
+        expect(res.ok).toBe(false);
+        if (!res.ok) {
+          expect(res.error.code).toBe('VALIDATION');
+          expect(res.error.message).toContain('already registered');
+        }
+      });
+
+      it('preserves members.edit cross-student matric ownership guard', () => {
+        ctx.db.memberIndex.insert(
+          {
+            matricKey: '23005147',
+            nameKey: 'chan da hui',
+            fullName: 'Chan Da Hui',
+            eventIds: ['evt_prior'],
+            lastEventEnd: '2026-09-30'
+          },
+          'system',
+          ctx.now()
+        );
+
+        const res = call('members.edit', {
+          eventId: multiEvent.id,
+          memberId: 'M-22001111',
+          matricRaw: '23005147'
+        });
+        expect(res.ok).toBe(false);
+        if (!res.ok) {
+          expect(res.error.code).toBe('VALIDATION');
+          expect(res.error.message).toContain('already belongs to Chan Da Hui');
+        }
       });
     });
   });
