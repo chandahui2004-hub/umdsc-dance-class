@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { makeCtx } from '../fakes/makeCtx';
 import { seedEvent } from '../fixtures/events';
 import { membersCacheKey } from '../../src/features/eventMembers';
-import { warmCaches } from '../../src/features/warmup';
+import { warmCaches, reconcileMemberIndex } from '../../src/features/warmup';
 import { FULL_HOUSE_CLOSED_MESSAGE } from '../../src/features/formGating';
 import { EventItem } from '@umdsc/shared';
 
@@ -164,5 +164,179 @@ describe('warmCaches', () => {
     expect(ctx.db.instructors.get(dup2.id)!.active).toBe(false);
     expect(ctx.db.events.get(event.id)!.styleInstructors).toEqual({ st_popping: [dup1.id], st_hiphop: [dup1.id] });
     expect(ctx.cache.get(`boot:chunk:${event.id}:st_popping:2`)).toBeTruthy();
+  });
+
+  describe('reconcileMemberIndex', () => {
+    it('merges duplicate/unnormalized MemberIndex rows, recovers missing events/styles, picks earliest non-dummy name, bumps DATA_VERSION, and is idempotent', () => {
+      ctx.props.set('DATA_VERSION', '1');
+      const ev1 = seedEvent(ctx, {
+        name: 'OCT 2026 CLASS',
+        startDate: '2026-10-01',
+        endDate: '2026-10-31',
+        styleIds: ['st_popping'],
+        members: [
+          { matricKey: '23005147', matricRaw: '23005147/1', fullName: 'Chan Da Hui', styleIds: ['st_popping'] }
+        ]
+      });
+      const ev2 = seedEvent(ctx, {
+        name: 'DEC 2026 CLASS',
+        startDate: '2026-12-01',
+        endDate: '2026-12-31',
+        styleIds: ['st_hiphop'],
+        members: [
+          { matricKey: '23005147', matricRaw: '23005147', fullName: 'Da Hui', styleIds: ['st_hiphop'] }
+        ]
+      });
+
+      // Seed split MemberIndex rows: unnormalized 23005147/1 with ev1, and 23005147 with wrong name and missing ev2!
+      const dupRow = ctx.db.memberIndex.insert(
+        {
+          id: 'M-23005147/1',
+          matricKey: '23005147/1',
+          nameKey: 'chan da hui',
+          fullName: 'Chan Da Hui',
+          eventIds: [ev1.id],
+          eventStyles: { [ev1.id]: ['st_popping'] },
+          lastEventEnd: '2026-10-31'
+        },
+        'system',
+        ctx.now()
+      );
+      const primaryRow = ctx.db.memberIndex.insert(
+        {
+          id: 'M-23005147',
+          matricKey: '23005147',
+          nameKey: 'da hui',
+          fullName: 'Da Hui',
+          eventIds: [ev1.id],
+          eventStyles: {},
+          lastEventEnd: '2026-10-31'
+        },
+        'system',
+        ctx.now()
+      );
+
+      ctx.cache.put('mi:23005147', '{"stale":1}', 600);
+      ctx.cache.put('mi:23005147/1', '{"stale":2}', 600);
+      ctx.cache.put('prof:23005147', '{"stale":3}', 600);
+      ctx.cache.put('prof:23005147/1', '{"stale":4}', 600);
+
+      warmCaches(ctx);
+
+      const activeRows = ctx.db.memberIndex.find(m => m.active && m.matricKey.startsWith('23005147'));
+      expect(activeRows).toHaveLength(1);
+      const merged = activeRows[0];
+      expect(merged.id).toBe(primaryRow.id);
+      expect(merged.matricKey).toBe('23005147');
+      expect(merged.fullName).toBe('Chan Da Hui');
+      expect(merged.nameKey).toBe('chan da hui');
+      expect(merged.eventIds.sort()).toEqual([ev1.id, ev2.id].sort());
+      expect(merged.eventStyles?.[ev1.id]).toEqual(['st_popping']);
+      expect(merged.eventStyles?.[ev2.id]).toEqual(['st_hiphop']);
+      expect(merged.lastEventEnd).toBe('2026-12-31');
+
+      expect(ctx.db.memberIndex.get(dupRow.id)!.active).toBe(false);
+      expect(Number(ctx.props.get('DATA_VERSION'))).toBe(2);
+      expect(ctx.cache.get(`boot:chunk:${ev2.id}:st_hiphop:2`)).toBeTruthy();
+
+      expect(ctx.cache.get('mi:23005147')).toBeNull();
+      expect(ctx.cache.get('mi:23005147/1')).toBeNull();
+      expect(ctx.cache.get('prof:23005147')).toBeNull();
+      expect(ctx.cache.get('prof:23005147/1')).toBeNull();
+
+      // Second run must be 100% idempotent (zero writes, zero version bumps)
+      const versionBefore = ctx.db.memberIndex.get(merged.id)!.version;
+      const secondReconcile = reconcileMemberIndex(ctx);
+      expect(secondReconcile).toEqual({ mergedGroups: 0, healedEvents: 0, normalizedKeys: 0 });
+      warmCaches(ctx);
+      expect(ctx.db.memberIndex.get(merged.id)!.version).toBe(versionBefore);
+      expect(Number(ctx.props.get('DATA_VERSION'))).toBe(2);
+    });
+
+    it('preserves prior explicit admin/self-edit fullName on a single clean MemberIndex row', () => {
+      const ev1 = seedEvent(ctx, {
+        name: 'NOV CLEAN',
+        startDate: '2026-11-01',
+        endDate: '2026-11-30',
+        styleIds: ['st_popping'],
+        members: [
+          { matricKey: '23009001', fullName: 'Original Name', styleIds: ['st_popping'] }
+        ]
+      });
+      const editedRow = ctx.db.memberIndex.insert(
+        {
+          id: 'M-23009001',
+          matricKey: '23009001',
+          nameKey: 'chan da hui edited',
+          fullName: 'Chan Da Hui Edited',
+          eventIds: [ev1.id],
+          eventStyles: { [ev1.id]: ['st_popping'] },
+          lastEventEnd: '2026-11-30'
+        },
+        'admin1',
+        ctx.now()
+      );
+
+      const res = reconcileMemberIndex(ctx);
+      expect(res).toEqual({ mergedGroups: 0, healedEvents: 0, normalizedKeys: 0 });
+      const after = ctx.db.memberIndex.get(editedRow.id)!;
+      expect(after.fullName).toBe('Chan Da Hui Edited');
+      expect(after.version).toBe(editedRow.version);
+    });
+
+    it('heals a dancer missing from MemberIndex, normalizes an unnormalized key, and ignores dummy names', () => {
+      const evDummy = seedEvent(ctx, {
+        name: 'SEP DUMMY',
+        startDate: '2026-09-01',
+        endDate: '2026-09-30',
+        styleIds: ['st_popping'],
+        members: [
+          { matricKey: '23007001', fullName: 'testing 1', styleIds: ['st_popping'] }
+        ]
+      });
+      const evReal = seedEvent(ctx, {
+        name: 'NOV REAL',
+        startDate: '2026-11-01',
+        endDate: '2026-11-30',
+        styleIds: ['st_hiphop'],
+        members: [
+          { matricKey: '23007001', fullName: 'Real Dancer', styleIds: ['st_hiphop'] },
+          { matricKey: '23008001', fullName: 'Missing From Index', styleIds: ['st_hiphop'] }
+        ]
+      });
+
+      // Unnormalized single row with dummy name and missing evReal
+      ctx.db.memberIndex.insert(
+        {
+          id: 'mi_legacy_7001',
+          matricKey: '23007001/1',
+          nameKey: 'testing 1',
+          fullName: 'testing 1',
+          eventIds: [evDummy.id],
+          eventStyles: { [evDummy.id]: ['st_popping'] },
+          lastEventEnd: '2026-09-30'
+        },
+        'system',
+        ctx.now()
+      );
+
+      const res = reconcileMemberIndex(ctx);
+      expect(res.normalizedKeys).toBe(1);
+      expect(res.healedEvents).toBe(2); // evReal for 23007001 + evReal for 23008001
+
+      const healed7001 = ctx.db.memberIndex.find(m => m.active && m.matricKey === '23007001')[0];
+      expect(healed7001).toBeTruthy();
+      expect(healed7001.fullName).toBe('Real Dancer');
+      expect(healed7001.eventIds.sort()).toEqual([evDummy.id, evReal.id].sort());
+      expect(healed7001.eventStyles?.[evDummy.id]).toEqual(['st_popping']);
+      expect(healed7001.eventStyles?.[evReal.id]).toEqual(['st_hiphop']);
+
+      const healed8001 = ctx.db.memberIndex.find(m => m.active && m.matricKey === '23008001')[0];
+      expect(healed8001).toBeTruthy();
+      expect(healed8001.id).toBe('M-23008001');
+      expect(healed8001.fullName).toBe('Missing From Index');
+      expect(healed8001.eventIds).toEqual([evReal.id]);
+      expect(healed8001.eventStyles?.[evReal.id]).toEqual(['st_hiphop']);
+    });
   });
 });

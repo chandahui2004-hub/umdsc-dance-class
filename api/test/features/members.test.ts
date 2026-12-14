@@ -14,8 +14,7 @@ import { seedEvent, seedSourceSheet } from '../fixtures/events';
 import {
   DancerDirectoryEntry,
   DancerProfileLookup,
-  EventItem,
-  ExistingMatricConflictLatest
+  EventItem
 } from '@umdsc/shared';
 
 const nodeHmac: Hmac = (key: string, message: string) => {
@@ -474,7 +473,7 @@ describe('Feature: Members (features/members)', () => {
         expect(form.getStyleQuestion()!.choices).toEqual(['Hip Hop (RM60)']);
       });
 
-      it('rejects duplicate matric in the same event or belonging to another dancer in MemberIndex', () => {
+      it('rejects duplicate matric in the same event, and auto-merges a returning matric from another event under canonical name', () => {
         const dupInEvent = call('members.add', {
           eventId: multiEvent.id,
           fullName: 'Alice Clone',
@@ -498,17 +497,15 @@ describe('Feature: Members (features/members)', () => {
           'system',
           ctx.now()
         );
-        const dupOtherPerson = call('members.add', {
+        const returningRes = call('members.add', {
           eventId: multiEvent.id,
-          fullName: 'Impostor',
+          fullName: 'Different Name',
           matricRaw: '22008888',
           styleIds: ['st_hiphop']
         });
-        expect(dupOtherPerson.ok).toBe(false);
-        if (!dupOtherPerson.ok) {
-          expect(dupOtherPerson.error.code).toBe('VALIDATION');
-          expect(dupOtherPerson.error.message).toContain('already belongs to Someone Else');
-        }
+        expect(returningRes.ok, JSON.stringify(returningRes)).toBe(true);
+        const added = readEventMembers(ctx, ctx.db.events.get(multiEvent.id)!).find(m => m.matricKey === '22008888');
+        expect(added?.fullName).toBe('Someone Else');
       });
 
       it('rejects invalid styleIds, empty name, or invalid matric', () => {
@@ -802,24 +799,25 @@ describe('Feature: Members (features/members)', () => {
         });
 
         // Duplicate MemberIndex rows for same dancer (including format variant) + an inactive row + case-mixed name
+        // Insert later event row BEFORE earlier event row to prove earliest registered event wins regardless of row order
         ctx.db.memberIndex.insert(
           {
-            matricKey: '23005147',
-            nameKey: 'chan da hui',
-            fullName: 'Chan Da Hui (Old)',
-            eventIds: [archivedEvent.id],
-            lastEventEnd: '2026-08-31'
+            matricKey: '23005147/1',
+            nameKey: 'da hui',
+            fullName: 'Da Hui',
+            eventIds: [novEvent.id],
+            lastEventEnd: '2026-11-30'
           },
           'system',
           ctx.now()
         );
         ctx.db.memberIndex.insert(
           {
-            matricKey: '23005147/1',
+            matricKey: '23005147',
             nameKey: 'chan da hui',
             fullName: 'Chan Da Hui',
-            eventIds: [novEvent.id],
-            lastEventEnd: '2026-11-30'
+            eventIds: [archivedEvent.id],
+            lastEventEnd: '2026-08-31'
           },
           'system',
           ctx.now()
@@ -1315,25 +1313,26 @@ describe('Feature: Members (features/members)', () => {
         // Previous archived event's response sheet rows are COMPLETELY unchanged!
         expect(sourceTab(archivedSrcId).getDisplayValues()).toEqual(archivedRowsBefore);
 
-        // Target event response sheet got Chan Da Hui
+        // Target event response sheet got canonical first registered name Chan Da Hui
         const targetRows = sourceTab(multiSourceId).getDisplayValues();
-        expect(targetRows.some(r => r[1] === 'CHAN DA HUI' && r[2] === '23005147/1')).toBe(true);
+        expect(targetRows.some(r => r[1] === 'Chan Da Hui' && r[2] === '23005147/1')).toBe(true);
 
         // MemberIndex merged all eventIds and eventStyles cleanly
         const miChan = ctx.db.memberIndex.find(m => m.matricKey === '23005147' && m.active)[0];
         expect(miChan).toBeTruthy();
+        expect(miChan.fullName).toBe('Chan Da Hui');
         expect(miChan.eventIds).toEqual(expect.arrayContaining([archivedEvent.id, multiEvent.id, thirdEv.id, fourthEv.id]));
         expect(miChan.eventStyles?.[archivedEvent.id]).toEqual(['st_popping']);
         expect(miChan.eventStyles?.[multiEvent.id]).toEqual(['st_hiphop']);
         expect(miChan.eventStyles?.[thirdEv.id]).toEqual(['st_locking']);
         expect(miChan.eventStyles?.[fourthEv.id]).toEqual(['st_locking']);
 
-        // AuditLog recorded returning dancer enrollment
+        // AuditLog recorded returning dancer enrollment under canonical name
         const audits = ctx.db.auditLog.find(a => a.action === 'members.add' && a.target === 'M-23005147');
-        expect(audits.some(a => a.detail.startsWith('Added returning dancer CHAN DA HUI (23005147/1)'))).toBe(true);
+        expect(audits.some(a => a.detail.startsWith('Added returning dancer Chan Da Hui (23005147/1)'))).toBe(true);
       });
 
-      it('enrolls a returning dancer with linkExisting: true even when the name differs substantially, without modifying prior event sheet', () => {
+      it('auto-merges a returning dancer when the name differs substantially under canonical first registered name, without modifying prior event sheet', () => {
         const prevSrcId = seedSourceSheet(ctx, [
           HEADERS,
           ['2026-09-01 10:00:00', 'Chan Da Hui', '23005147', '0121112222', 'chan@test.com', 'Popping']
@@ -1367,21 +1366,26 @@ describe('Feature: Members (features/members)', () => {
         // Prior event sheet completely untouched
         expect(sourceTab(prevSrcId).getDisplayValues()).toEqual(prevRowsBefore);
 
-        // Target event response sheet has the new enrollment
-        expect(sourceTab(multiSourceId).getDisplayValues().some(r => r[1] === 'Sunny Chan' && r[2] === '23005147/1')).toBe(true);
+        // Target event response sheet, Members, Attendance, and MemberIndex all adopt canonical Chan Da Hui
+        expect(sourceTab(multiSourceId).getDisplayValues().some(r => r[1] === 'Chan Da Hui' && r[2] === '23005147/1')).toBe(true);
+        const targetMember = readEventMembers(ctx, ctx.db.events.get(multiEvent.id)!).find(m => m.matricKey === '23005147');
+        expect(targetMember?.fullName).toBe('Chan Da Hui');
+        const attRows = attendanceSheet(multiEvent, 'st_hiphop').getDisplayValues();
+        expect(attRows.some(r => r[0] === 'M-23005147' && r[1] === 'Chan Da Hui')).toBe(true);
 
         // MemberIndex merges both events and styles
         const mi = ctx.db.memberIndex.find(m => m.matricKey === '23005147' && m.active)[0];
+        expect(mi.fullName).toBe('Chan Da Hui');
         expect(mi.eventIds).toEqual(expect.arrayContaining([prevEv.id, multiEvent.id]));
         expect(mi.eventStyles?.[prevEv.id]).toEqual(['st_popping']);
         expect(mi.eventStyles?.[multiEvent.id]).toEqual(['st_hiphop']);
 
-        // AuditLog mentions returning dancer
+        // AuditLog mentions returning dancer under canonical name
         const audit = ctx.db.auditLog.find(a => a.action === 'members.add' && a.target === 'M-23005147').pop();
-        expect(audit?.detail).toContain('Added returning dancer Sunny Chan (23005147/1)');
+        expect(audit?.detail).toContain('Added returning dancer Chan Da Hui (23005147/1)');
       });
 
-      it('rejects an unrelated name when linkExisting is false/omitted with structured EXISTING_DANCER_NAME_MISMATCH latest payload', () => {
+      it('auto-merges an unrelated typed name (even with linkExisting omitted/false) under canonical first registered name', () => {
         const prevEv = seedEvent(ctx, {
           name: 'SEP ARCHIVED CLASS',
           status: 'archived',
@@ -1407,21 +1411,15 @@ describe('Feature: Members (features/members)', () => {
           styleIds: ['st_hiphop'],
           linkExisting: false
         });
-        expect(res.ok).toBe(false);
-        if (!res.ok) {
-          expect(res.error.code).toBe('VALIDATION');
-          expect(res.error.message).toContain('already belongs to Chan Da Hui');
-          expect(res.error.latest).toEqual({
-            kind: 'EXISTING_DANCER_NAME_MISMATCH',
-            existingMatricKey: '23005147',
-            existingFullName: 'Chan Da Hui',
-            existingEventIds: [prevEv.id],
-            existingEventNames: ['SEP ARCHIVED CLASS']
-          } satisfies ExistingMatricConflictLatest);
-        }
+        expect(res.ok, JSON.stringify(res)).toBe(true);
+
+        expect(sourceTab(multiSourceId).getDisplayValues().some(r => r[1] === 'Chan Da Hui' && r[2] === '23005147/1')).toBe(true);
+        const mi = ctx.db.memberIndex.find(m => m.matricKey === '23005147' && m.active)[0];
+        expect(mi.fullName).toBe('Chan Da Hui');
+        expect(mi.eventIds).toEqual(expect.arrayContaining([prevEv.id, multiEvent.id]));
       });
 
-      it('rejects a different non-Latin name when nameKey is empty unless linkExisting: true, while allowing the exact same non-Latin name', () => {
+      it('auto-merges a different non-Latin name under canonical first registered non-Latin name', () => {
         const prevEv = seedEvent(ctx, {
           name: 'SEP CHINESE CLASS',
           status: 'archived',
@@ -1440,31 +1438,149 @@ describe('Feature: Members (features/members)', () => {
           ctx.now()
         );
 
-        const mismatchRes = call('members.add', {
+        const autoMergeRes = call('members.add', {
           eventId: multiEvent.id,
           fullName: '李小龙',
           matricRaw: '23007777/1',
           styleIds: ['st_hiphop']
         });
-        expect(mismatchRes.ok).toBe(false);
-        if (!mismatchRes.ok) {
-          expect(mismatchRes.error.code).toBe('VALIDATION');
-          expect(mismatchRes.error.latest).toEqual({
-            kind: 'EXISTING_DANCER_NAME_MISMATCH',
-            existingMatricKey: '23007777',
-            existingFullName: '陈伟明',
-            existingEventIds: [prevEv.id],
-            existingEventNames: ['SEP CHINESE CLASS']
-          } satisfies ExistingMatricConflictLatest);
-        }
+        expect(autoMergeRes.ok, JSON.stringify(autoMergeRes)).toBe(true);
 
-        const sameNameRes = call('members.add', {
+        expect(sourceTab(multiSourceId).getDisplayValues().some(r => r[1] === '陈伟明' && r[2] === '23007777/1')).toBe(true);
+        const mi = ctx.db.memberIndex.find(m => m.matricKey === '23007777' && m.active)[0];
+        expect(mi.fullName).toBe('陈伟明');
+        expect(mi.eventIds).toEqual(expect.arrayContaining([prevEv.id, multiEvent.id]));
+      });
+
+      it('replaces a dummy name in MemberIndex when a real dancer registers under that matric', () => {
+        const prevEv = seedEvent(ctx, {
+          name: 'SEP TEST EVENT',
+          status: 'archived',
+          startDate: '2026-09-01',
+          endDate: '2026-09-30'
+        });
+        ctx.db.memberIndex.insert(
+          {
+            matricKey: '23006543',
+            nameKey: 'testing 1',
+            fullName: 'testing 1',
+            eventIds: [prevEv.id],
+            lastEventEnd: '2026-09-30'
+          },
+          'system',
+          ctx.now()
+        );
+
+        const res = call('members.add', {
           eventId: multiEvent.id,
-          fullName: '陈伟明',
-          matricRaw: '23007777/1',
+          fullName: 'Real Dancer',
+          matricRaw: '23006543',
           styleIds: ['st_hiphop']
         });
-        expect(sameNameRes.ok, JSON.stringify(sameNameRes)).toBe(true);
+        expect(res.ok, JSON.stringify(res)).toBe(true);
+        expect(sourceTab(multiSourceId).getDisplayValues().some(r => r[1] === 'Real Dancer' && r[2] === '23006543')).toBe(true);
+        const mi = ctx.db.memberIndex.find(m => m.matricKey === '23006543' && m.active)[0];
+        expect(mi.fullName).toBe('Real Dancer');
+      });
+
+      it('members.edit explicit name correction updates MemberIndex, Members, and Attendance permanently even when another event exists', () => {
+        const prevEv = seedEvent(ctx, {
+          name: 'AUG ARCHIVED',
+          status: 'archived',
+          startDate: '2026-08-01',
+          endDate: '2026-08-31',
+          members: [{ matricKey: '23005147', fullName: 'Chan Da Hiu', styleIds: ['st_popping'] }]
+        });
+        const novSrcId = seedSourceSheet(ctx, [
+          HEADERS,
+          ['2026-11-01 10:00:00', 'Chan Da Hiu', '23005147', '0121112222', 'chan@test.com', 'Popping']
+        ]);
+        const novEvRes = call('events.create', {
+          name: 'NOV ACTIVE',
+          type: 'monthly',
+          startDate: '2026-11-01',
+          endDate: '2026-11-30',
+          sheetUrl: `https://docs.google.com/spreadsheets/d/${novSrcId}/edit`,
+          columnMap: { fullName: 1, matric: 2, contact: 3, email: 4, gender: null, nationality: null },
+          classIndex: 5,
+          styleIds: ['st_popping'],
+          sessions: []
+        });
+        expect(novEvRes.ok).toBe(true);
+        const novEv = ((novEvRes as any).data as any).event as EventItem;
+
+        // Ensure MemberIndex holds both events under the old typo
+        const miBefore = ctx.db.memberIndex.find(m => m.matricKey === '23005147' && m.active)[0];
+        ctx.db.memberIndex.update(
+          miBefore.id,
+          miBefore.version,
+          { eventIds: [prevEv.id, novEv.id], fullName: 'Chan Da Hiu', nameKey: 'chan da hiu' },
+          'system',
+          ctx.now()
+        );
+
+        // Admin explicitly fixes the typo via EDIT DETAILS
+        const editRes = call('members.edit', {
+          eventId: novEv.id,
+          memberId: 'M-23005147',
+          fullName: 'Chan Da Hui'
+        });
+        expect(editRes.ok, JSON.stringify(editRes)).toBe(true);
+
+        const miAfter = ctx.db.memberIndex.find(m => m.matricKey === '23005147' && m.active)[0];
+        expect(miAfter.fullName).toBe('Chan Da Hui');
+        const novMember = readEventMembers(ctx, ctx.db.events.get(novEv.id)!).find(m => m.matricKey === '23005147');
+        expect(novMember?.fullName).toBe('Chan Da Hui');
+        const attRows = attendanceSheet(novEv, 'st_popping').getDisplayValues();
+        expect(attRows.some(r => r[0] === 'M-23005147' && r[1] === 'Chan Da Hui')).toBe(true);
+      });
+
+      it('members.selfEdit explicit name correction updates MemberIndex, Members, and Attendance permanently even with an archived event', () => {
+        const prevEv = seedEvent(ctx, {
+          name: 'AUG ARCHIVED',
+          status: 'archived',
+          startDate: '2026-08-01',
+          endDate: '2026-08-31',
+          members: [{ matricKey: '22001111', fullName: 'Alice Tan', styleIds: ['st_popping'] }]
+        });
+        const miBefore = ctx.db.memberIndex.find(m => m.matricKey === '22001111' && m.active)[0];
+        ctx.db.memberIndex.update(
+          miBefore.id,
+          miBefore.version,
+          { eventIds: [prevEv.id, multiEvent.id] },
+          'system',
+          ctx.now()
+        );
+
+        const dancerToken = signToken(
+          {
+            sub: 'M-22001111',
+            role: 'dancer',
+            name: 'Alice Tan',
+            exp: Math.floor(ctx.now().getTime() / 1000) + 3600,
+            pv: 1,
+            perms: { 'calendar.view': '*' }
+          },
+          secrets.tokenSecret,
+          secrets.hmac
+        );
+        const selfRes = handleRequest(
+          {
+            action: 'members.selfEdit',
+            token: dancerToken,
+            payload: { fullName: 'Alice Tan Corrected' }
+          },
+          ctx,
+          secrets
+        );
+        expect(selfRes.ok, JSON.stringify(selfRes)).toBe(true);
+
+        const miAfter = ctx.db.memberIndex.find(m => m.matricKey === '22001111' && m.active)[0];
+        expect(miAfter.fullName).toBe('Alice Tan Corrected');
+        const multiMember = readEventMembers(ctx, ctx.db.events.get(multiEvent.id)!).find(m => m.matricKey === '22001111');
+        expect(multiMember?.fullName).toBe('Alice Tan Corrected');
+        const attRows = attendanceSheet(multiEvent, 'st_popping').getDisplayValues();
+        expect(attRows.some(r => r[0] === 'M-22001111' && r[1] === 'Alice Tan Corrected')).toBe(true);
       });
 
       it('still blocks duplicate enrollment into the same target active event even when linkExisting: true', () => {
