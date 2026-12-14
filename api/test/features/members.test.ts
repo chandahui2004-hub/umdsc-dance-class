@@ -1421,6 +1421,52 @@ describe('Feature: Members (features/members)', () => {
         }
       });
 
+      it('rejects a different non-Latin name when nameKey is empty unless linkExisting: true, while allowing the exact same non-Latin name', () => {
+        const prevEv = seedEvent(ctx, {
+          name: 'SEP CHINESE CLASS',
+          status: 'archived',
+          startDate: '2026-09-01',
+          endDate: '2026-09-30'
+        });
+        ctx.db.memberIndex.insert(
+          {
+            matricKey: '23007777',
+            nameKey: '',
+            fullName: '陈伟明',
+            eventIds: [prevEv.id],
+            lastEventEnd: '2026-09-30'
+          },
+          'system',
+          ctx.now()
+        );
+
+        const mismatchRes = call('members.add', {
+          eventId: multiEvent.id,
+          fullName: '李小龙',
+          matricRaw: '23007777/1',
+          styleIds: ['st_hiphop']
+        });
+        expect(mismatchRes.ok).toBe(false);
+        if (!mismatchRes.ok) {
+          expect(mismatchRes.error.code).toBe('VALIDATION');
+          expect(mismatchRes.error.latest).toEqual({
+            kind: 'EXISTING_DANCER_NAME_MISMATCH',
+            existingMatricKey: '23007777',
+            existingFullName: '陈伟明',
+            existingEventIds: [prevEv.id],
+            existingEventNames: ['SEP CHINESE CLASS']
+          } satisfies ExistingMatricConflictLatest);
+        }
+
+        const sameNameRes = call('members.add', {
+          eventId: multiEvent.id,
+          fullName: '陈伟明',
+          matricRaw: '23007777/1',
+          styleIds: ['st_hiphop']
+        });
+        expect(sameNameRes.ok, JSON.stringify(sameNameRes)).toBe(true);
+      });
+
       it('still blocks duplicate enrollment into the same target active event even when linkExisting: true', () => {
         const res = call('members.add', {
           eventId: multiEvent.id,

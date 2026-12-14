@@ -223,10 +223,12 @@ function consolidateMemberIndex(rows: MemberIndexRow[]): ConsolidatedIndexEntry[
 }
 
 function sameTokensIgnoringSpacing(keyA: string, keyB: string): boolean {
-  if (!keyA || !keyB) return false;
-  if (keyA === keyB) return true;
-  const tokensA = keyA.split(' ').filter(Boolean);
-  const tokensB = keyB.split(' ').filter(Boolean);
+  const a = String(keyA || '').trim();
+  const b = String(keyB || '').trim();
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const tokensA = a.split(' ').filter(Boolean);
+  const tokensB = b.split(' ').filter(Boolean);
   if (tokensA.length === 0 || tokensB.length === 0) return false;
   const usedB = new Set<number>();
   const remA: string[] = [];
@@ -445,7 +447,7 @@ export function getMemberRoutes(): Record<string, Route> {
           const isFuzzyNameMatch = matchingIndexRows.some(row => {
             const rowNameKey = row.nameKey || nameKey(row.fullName);
             return (
-              rowNameKey === incomingNameKey ||
+              (Boolean(rowNameKey) && rowNameKey === incomingNameKey) ||
               sameTokensIgnoringSpacing(rowNameKey, incomingNameKey) ||
               fullNameMatches(fullName, row.fullName)
             );
