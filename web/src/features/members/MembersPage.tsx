@@ -10,7 +10,7 @@ import { EmptyState } from '../../components/ui/EmptyState';
 import { EventStep, StyleStep } from '../../components/ui/EventStyleSteps';
 import { PixelPlusUserIcon } from '../../components/ui/pixelIcons';
 import { exportToCsv } from '../../lib/csv';
-import type { Member } from '@umdsc/shared';
+import type { DancerProfile, Member } from '@umdsc/shared';
 import { useCurrentEvent } from '../events/useCurrentEvent';
 import { session } from '../../lib/session';
 import { can } from '../../lib/permissions';
@@ -33,7 +33,11 @@ export const MembersPage: React.FC = () => {
   const [selectedMember, setSelectedMember] = useState<AugmentedMember | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [editing, setEditing] = useState<AugmentedMember | null>(null);
-  const [addingDancer, setAddingDancer] = useState(false);
+  const [addDialogState, setAddDialogState] = useState<null | {
+    mode: 'new' | 'existing';
+    defaultEventId?: string;
+    initialDancer?: Partial<DancerProfile> & { matricKey?: string; eventIds?: string[] };
+  }>(null);
   const [syncing, setSyncing] = useState(false);
   const canImport = can(session.get()?.claims.perms, 'members.import');
   const canExport = can(session.get()?.claims.perms, 'export.download') || canImport;
@@ -395,11 +399,12 @@ export const MembersPage: React.FC = () => {
   );
 
   const handleDancerMutated = async () => {
-    setAddingDancer(false);
+    setAddDialogState(null);
     setEditing(null);
     setSelectedMember(null);
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['members'] }),
+      queryClient.invalidateQueries({ queryKey: ['members-directory'] }),
       queryClient.invalidateQueries({ queryKey: ['events'] }),
       queryClient.invalidateQueries({ queryKey: ['attendance'] })
     ]);
@@ -411,7 +416,12 @@ export const MembersPage: React.FC = () => {
       <PixelButton
         variant="primary"
         size="sm"
-        onClick={() => setAddingDancer(true)}
+        onClick={() =>
+          setAddDialogState({
+            mode: 'new',
+            defaultEventId: !isAll && event && event.status !== 'archived' ? event.id : undefined
+          })
+        }
         className="flex items-center gap-1.5"
       >
         <PixelPlusUserIcon className="w-4 h-4" />
@@ -432,12 +442,14 @@ export const MembersPage: React.FC = () => {
         />
       )}
 
-      {addingDancer && (
+      {addDialogState && (
         <AddDancerDialog
           events={events}
           styles={bootstrap?.styles || []}
-          defaultEventId={!isAll && event && event.status !== 'archived' ? event.id : undefined}
-          onClose={() => setAddingDancer(false)}
+          defaultEventId={addDialogState.defaultEventId}
+          initialMode={addDialogState.mode}
+          initialDancer={addDialogState.initialDancer}
+          onClose={() => setAddDialogState(null)}
           onSaved={() => void handleDancerMutated()}
         />
       )}
@@ -448,19 +460,57 @@ export const MembersPage: React.FC = () => {
         onClose={() => setSelectedMember(null)}
         title={selectedMember?.fullName || 'DANCER DETAILS'}
       >
-        {selectedMember && (
+        {selectedMember && (() => {
+          const unenrolledActiveEvents = events.filter(
+            (e) => e.status !== 'archived' && !(selectedMember.eventIds || []).includes(e.id)
+          );
+          const showEdit = canImport && editableEventIds(selectedMember).length > 0;
+          const showEnroll = canImport && unenrolledActiveEvents.length > 0;
+          return (
           <div className="space-y-4 font-body text-[16px]">
-            {canImport && editableEventIds(selectedMember).length > 0 && (
-              <PixelButton
-                variant="secondary"
-                size="sm"
-                onClick={() => {
-                  setEditing(selectedMember);
-                  setSelectedMember(null);
-                }}
-              >
-                EDIT DETAILS
-              </PixelButton>
+            {(showEdit || showEnroll) && (
+              <div className="flex flex-wrap gap-2">
+                {showEdit && (
+                  <PixelButton
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      setEditing(selectedMember);
+                      setSelectedMember(null);
+                    }}
+                  >
+                    EDIT DETAILS
+                  </PixelButton>
+                )}
+                {showEnroll && (
+                  <PixelButton
+                    variant="primary"
+                    size="sm"
+                    onClick={() => {
+                      const targetId = unenrolledActiveEvents[0]?.id;
+                      const dancer = selectedMember;
+                      setSelectedMember(null);
+                      setAddDialogState({
+                        mode: 'existing',
+                        defaultEventId: targetId,
+                        initialDancer: {
+                          matricKey: dancer.matricKey,
+                          matricRaw: dancer.matricRaw,
+                          fullName: dancer.fullName,
+                          contact: dancer.contact,
+                          email: dancer.email,
+                          gender: dancer.gender,
+                          nationality: dancer.nationality,
+                          eventIds: dancer.eventIds,
+                          eventNames: dancer.eventNames
+                        }
+                      });
+                    }}
+                  >
+                    + ENROLL IN EVENT
+                  </PixelButton>
+                )}
+              </div>
             )}
             <div className="grid grid-cols-2 gap-3 bg-[var(--night-1)] p-3 border-2 border-[var(--outline)] px-panel">
               <div>
@@ -561,7 +611,8 @@ export const MembersPage: React.FC = () => {
               </PixelButton>
             </div>
           </div>
-        )}
+          );
+        })()}
       </Sheet>
     </>
   );

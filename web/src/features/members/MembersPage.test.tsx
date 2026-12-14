@@ -424,5 +424,153 @@ describe('MembersPage Component', () => {
         })
       );
     });
+
+    it('offers + ENROLL IN EVENT in DETAILS drawer (active and archived events), pre-fills dancer, and invalidates directory cache', async () => {
+      mockUseCurrentEventState = {
+        events: [
+          { id: 'evt_arch', name: 'SEP ARCHIVED', status: 'archived', styleIds: ['st_popping'] },
+          { id: 'evt2', name: 'NOV CLASS', status: 'active', styleIds: ['st_hiphop'] }
+        ] as any,
+        current: { id: 'evt_arch', name: 'SEP ARCHIVED', status: 'archived', styleIds: ['st_popping'] },
+        setCurrentId: vi.fn(),
+        isAll: false
+      };
+      mockCall.mockImplementation((action: string, payload: any) => {
+        if (action === 'members.list' && payload?.eventId === 'evt_arch') {
+          return Promise.resolve({
+            data: [
+              {
+                memberId: 'M-23005147',
+                matricKey: '23005147',
+                matricRaw: '23005147',
+                fullName: 'Chan Da Hui',
+                styleIds: ['st_popping'],
+                styleNames: ['Popping'],
+                contact: '0123456789',
+                email: 'chan@um.edu.my',
+                gender: 'Female',
+                nationality: 'Malaysian',
+                flags: []
+              }
+            ]
+          });
+        }
+        if (action === 'members.directory') {
+          return Promise.resolve({
+            data: [
+              {
+                matricKey: '23005147',
+                fullName: 'Chan Da Hui',
+                eventIds: ['evt_arch'],
+                eventNames: ['SEP ARCHIVED'],
+                lastEventEnd: '2026-09-30',
+                registeredInTargetEvent: false
+              }
+            ]
+          });
+        }
+        if (action === 'members.add') {
+          return Promise.resolve({ data: { memberId: 'M-23005147' } });
+        }
+        return Promise.resolve({ data: [] });
+      });
+
+      const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+      renderPage();
+      await waitFor(() => expect(screen.getAllByText('Chan Da Hui').length).toBeGreaterThan(0));
+      fireEvent.click(within(screen.getByRole('table')).getByRole('button', { name: 'DETAILS' }));
+
+      // Archived event hides EDIT DETAILS, but shows + ENROLL IN EVENT for unenrolled active evt2
+      expect(screen.queryByRole('button', { name: 'EDIT DETAILS' })).not.toBeInTheDocument();
+      const enrollShortcut = await screen.findByRole('button', { name: /\+ ENROLL IN EVENT/i });
+      fireEvent.click(enrollShortcut);
+
+      const dialog = await screen.findByRole('dialog');
+      expect(within(dialog).getByText(/ENROLL EXISTING DANCER/i)).toBeInTheDocument();
+      expect(within(dialog).getByText(/LINKED EXISTING DANCER: Chan Da Hui/i)).toBeInTheDocument();
+      expect((within(dialog).getByLabelText(/Full name/i) as HTMLInputElement).value).toBe('Chan Da Hui');
+
+      // Single style evt2 (Hip Hop) is auto-selected; click ENROLL DANCER
+      fireEvent.click(within(dialog).getByRole('button', { name: /ENROLL DANCER/i }));
+
+      await waitFor(() =>
+        expect(mockCall).toHaveBeenCalledWith('members.add', {
+          eventId: 'evt2',
+          fullName: 'Chan Da Hui',
+          matricRaw: '23005147',
+          contact: '0123456789',
+          email: 'chan@um.edu.my',
+          gender: 'Female',
+          nationality: 'Malaysian',
+          styleIds: ['st_hiphop'],
+          linkExisting: true
+        })
+      );
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['members-directory'] });
+    });
+
+    it('shows both EDIT DETAILS and + ENROLL IN EVENT in active DETAILS drawer and checks directory for other events', async () => {
+      mockUseCurrentEventState = {
+        events: [
+          { id: 'evt1', name: 'OCT CLASS', status: 'active', styleIds: ['st_popping'] },
+          { id: 'evt2', name: 'NOV CLASS', status: 'active', styleIds: ['st_hiphop'] }
+        ] as any,
+        current: { id: 'evt1', name: 'OCT CLASS', status: 'active', styleIds: ['st_popping'] },
+        setCurrentId: vi.fn(),
+        isAll: false
+      };
+      mockCall.mockImplementation((action: string, payload: any) => {
+        if (action === 'members.list' && payload?.eventId === 'evt1') {
+          return Promise.resolve({
+            data: [
+              {
+                memberId: 'M-23005147',
+                matricKey: '23005147',
+                matricRaw: '23005147',
+                fullName: 'Chan Da Hui',
+                styleIds: ['st_popping'],
+                styleNames: ['Popping'],
+                contact: '0123456789',
+                email: 'chan@um.edu.my',
+                gender: 'Female',
+                nationality: 'Malaysian',
+                flags: []
+              }
+            ]
+          });
+        }
+        if (action === 'members.directory' && payload?.eventId === 'evt2') {
+          return Promise.resolve({
+            data: [
+              {
+                matricKey: '23005147',
+                fullName: 'Chan Da Hui',
+                eventIds: ['evt1', 'evt2'],
+                eventNames: ['OCT CLASS', 'NOV CLASS'],
+                lastEventEnd: '2026-11-30',
+                registeredInTargetEvent: true
+              }
+            ]
+          });
+        }
+        return Promise.resolve({ data: [] });
+      });
+
+      renderPage();
+      await waitFor(() => expect(screen.getAllByText('Chan Da Hui').length).toBeGreaterThan(0));
+      fireEvent.click(within(screen.getByRole('table')).getByRole('button', { name: 'DETAILS' }));
+
+      expect(await screen.findByRole('button', { name: 'EDIT DETAILS' })).toBeInTheDocument();
+      const enrollBtn = screen.getByRole('button', { name: /\+ ENROLL IN EVENT/i });
+      fireEvent.click(enrollBtn);
+
+      const dialog = await screen.findByRole('dialog');
+      // Directory reveals Chan Da Hui is actually already registered in evt2 too -> warns & disables submit
+      await waitFor(() => {
+        expect(within(dialog).getByText(/already registered in NOV CLASS/i)).toBeInTheDocument();
+        expect(within(dialog).getByRole('button', { name: /ENROLL DANCER/i })).toBeDisabled();
+      });
+    });
   });
 });
