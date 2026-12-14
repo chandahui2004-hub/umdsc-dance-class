@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { buildMembers } from '../../src/logic/buildMembers';
+import { buildMembers, isDummyDancerName } from '../../src/logic/buildMembers';
 import { Field } from '../../src/logic/headerMatch';
 
 describe('Build Members from Rows (logic/buildMembers)', () => {
@@ -257,5 +257,57 @@ describe('Build Members from Rows (logic/buildMembers)', () => {
     expect(result.members[0].matricKey).toBe('23005147');
     expect(result.incompleteRowCount).toBe(6);
     expect(result.warnings.filter(w => w.kind === 'incompleteRow').length).toBe(6);
+  });
+
+  it('duplicate normalized matric (23005147 and 23005147/1) with different names keeps earliest non-dummy fullName & nameKey while taking latest contact/email/timestamp and unioning styles', () => {
+    const rows = [
+      ['2026-10-01 09:00:00', 'Chan Da Hui', '23005147', '0111111111', 'first@test.com', 'Popping'],
+      ['2026-10-02 14:00:00', 'Da Hui', '23005147/1', '0128178863', 'latest@test.com', 'Hip Hop']
+    ];
+
+    const result = buildMembers({
+      headers,
+      rows,
+      map,
+      classIndex,
+      styles,
+      timestampIndex
+    });
+
+    expect(result.members.length).toBe(1);
+    const m = result.members[0];
+    expect(m.matricKey).toBe('23005147');
+    expect(m.fullName).toBe('Chan Da Hui');
+    expect(m.nameKey).toBe('chan da hui');
+    expect(m.contact).toBe('0128178863');
+    expect(m.email).toBe('latest@test.com');
+    expect(m.sourceTimestamp).toBe('2026-10-02 14:00:00');
+    expect(m.styleIds.sort()).toEqual(['hh', 'pp']);
+    expect(m.flags).not.toContain('duplicate');
+  });
+
+  it('replaces earlier dummy name ("testing 1" or "Removed dancer") with real name when merging duplicate matric', () => {
+    expect(isDummyDancerName('testing 1')).toBe(true);
+    expect(isDummyDancerName('Removed dancer')).toBe(true);
+    expect(isDummyDancerName('Chan Da Hui')).toBe(false);
+
+    const rows = [
+      ['2026-10-01 09:00:00', 'testing 1', '23005147', '0111111111', 't@test.com', 'Popping'],
+      ['2026-10-02 14:00:00', 'Chan Da Hui', '23005147', '0128178863', 'real@test.com', 'Hip Hop']
+    ];
+
+    const result = buildMembers({
+      headers,
+      rows,
+      map,
+      classIndex,
+      styles,
+      timestampIndex
+    });
+
+    expect(result.members.length).toBe(1);
+    expect(result.members[0].fullName).toBe('Chan Da Hui');
+    expect(result.members[0].nameKey).toBe('chan da hui');
+    expect(result.members[0].styleIds.sort()).toEqual(['hh', 'pp']);
   });
 });

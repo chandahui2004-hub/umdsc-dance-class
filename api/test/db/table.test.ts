@@ -230,4 +230,26 @@ describe('Table', () => {
     expect(sheet.plainTextColumns).toContain(6); // date is at col 6
     expect(sheet.plainTextColumns).toContain(7); // contact is at col 7
   });
+
+  it('upsertMany updates the active row when a deactivated duplicate row with the same key appears after it', () => {
+    const sheet = new SharedFakeSheet('Items', [[...columns]]);
+    const table = new Table<TestItem>(sheet, columns, testCodec, 'item');
+    const now = new Date('2026-09-28T12:00:00Z');
+
+    const activeRow = table.insert({ name: '23005147', category: 'evt1' }, 'admin1', now);
+    const dupRow = table.insert({ name: '23005147', category: 'evt1' }, 'admin1', now);
+    table.deactivate(dupRow.id, 1, 'sync-dedup', now);
+
+    table.upsertMany('name', [{ name: '23005147', category: 'evt1,evt2' }], 'sync', now);
+
+    const activeItems = table.all();
+    expect(activeItems).toHaveLength(1);
+    expect(activeItems[0].id).toBe(activeRow.id);
+    expect(activeItems[0].active).toBe(true);
+    expect(activeItems[0].category).toBe('evt1,evt2');
+
+    const inactiveDup = table.get(dupRow.id);
+    expect(inactiveDup?.active).toBe(false);
+    expect(inactiveDup?.category).toBe('evt1');
+  });
 });

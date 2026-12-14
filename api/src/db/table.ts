@@ -210,17 +210,25 @@ export class Table<T extends RowMeta> {
     };
 
     const body: string[][] = values.slice(1).map(pad);
-    const indexByKey = new Map<string, number>();
+    const activeIndexByKey = new Map<string, number>();
+    const fallbackIndexByKey = new Map<string, number>();
     body.forEach((cells, i) => {
       if (cells.every(c => !c)) return;
       const item = this.rowToObject(cells);
-      indexByKey.set(String(item[key]), i);
+      const k = String(item[key]);
+      if (item.active) {
+        if (!activeIndexByKey.has(k)) {
+          activeIndexByKey.set(k, i);
+        }
+      } else {
+        fallbackIndexByKey.set(k, i);
+      }
     });
 
     const result: T[] = [];
     for (const data of rows) {
       const k = String((data as any)[key]);
-      const idx = indexByKey.get(k);
+      const idx = activeIndexByKey.get(k) ?? fallbackIndexByKey.get(k);
       if (idx !== undefined) {
         const current = this.rowToObject(body[idx]);
         const merged: T = { ...current, ...(data as any), id: current.id, version: current.version,
@@ -242,7 +250,7 @@ export class Table<T extends RowMeta> {
           updatedAt: now.toISOString(),
           active: true
         };
-        indexByKey.set(k, body.length);
+        activeIndexByKey.set(k, body.length);
         body.push(this.objectToRowCells(created, width).map(c => String(c ?? '')));
         result.push(created);
       }

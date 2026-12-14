@@ -3,6 +3,7 @@ import { Ctx } from '../ports';
 import { AppError } from '../errors';
 import { safeCachePut } from '../logic/cache';
 import { isActiveMember } from '../logic/styleMatcher';
+import { normalizeMatric } from '../logic/normalize';
 
 export function getEvent(ctx: Ctx, eventId: string): EventItem {
   const event = eventId ? ctx.db.events.find(e => e.id === eventId && e.active)[0] : undefined;
@@ -66,10 +67,11 @@ export function readEventMembers(ctx: Ctx, event: EventItem): Member[] {
     const memberId = get(r, 'memberId').trim();
     const fullName = get(r, 'fullName').trim();
     const matricRaw = get(r, 'matricRaw').trim();
-    const matricKey = get(r, 'matricKey').trim();
+    const rawMatricKey = get(r, 'matricKey').trim();
     const isRetentionWiped = memberId.startsWith('X-') || fullName === 'Removed dancer';
     if (!memberId || !fullName) continue;
-    if (memberId.startsWith('M-') && !isRetentionWiped && !matricKey && !matricRaw) continue;
+    if (memberId.startsWith('M-') && !isRetentionWiped && !rawMatricKey && !matricRaw) continue;
+    const matricKey = isRetentionWiped ? rawMatricKey : (normalizeMatric(rawMatricKey || matricRaw) || rawMatricKey);
     members.push({
       memberId,
       fullName,
@@ -93,7 +95,11 @@ export function readEventMembers(ctx: Ctx, event: EventItem): Member[] {
 
 /** Style ids a dancer registered for in one event (empty if not in it). */
 export function dancerStylesInEvent(ctx: Ctx, event: EventItem, matricKey: string): string[] {
-  const member = readEventMembers(ctx, event).filter(isActiveMember).find(m => m.matricKey === matricKey);
+  const normKey = normalizeMatric(matricKey) || matricKey;
+  if (!normKey) return [];
+  const member = readEventMembers(ctx, event)
+    .filter(isActiveMember)
+    .find(m => (normalizeMatric(m.matricKey || m.matricRaw) || m.matricKey) === normKey);
   if (!member) return [];
   return Array.from(new Set([...(member.styleIds || []), ...(member.styleNames || [])]));
 }

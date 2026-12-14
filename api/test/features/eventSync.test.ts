@@ -11,7 +11,9 @@ import { getEventRoutes } from '../../src/features/events';
 import { getMemberRoutes } from '../../src/features/members';
 import { seedSourceSheet } from '../fixtures/events';
 import { openDb } from '../../src/db/db';
-import { membersCacheKey } from '../../src/features/eventMembers';
+import { membersCacheKey, readEventMembers, dancerStylesInEvent } from '../../src/features/eventMembers';
+import { importEventMembers } from '../../src/features/eventImport';
+import { loadDancerIndex } from '../../src/features/bootstrap';
 
 const nodeHmac: Hmac = (key: string, message: string) => new Uint8Array(crypto.createHmac('sha256', key).update(message).digest());
 const secrets = { tokenSecret: 'test_secret_key_123456789012345678901234567890', hmac: nodeHmac };
@@ -707,6 +709,190 @@ describe('Feature: event auto-sync and sync now', () => {
       expect(names(e.id)).toEqual(['Ali', 'Chan Da Hui']);
       expect(ctx.mail.sent.length).toBe(1);
       expect(ctx.mail.sent[0].body).toContain('Hi Chan Da Hui,');
+    });
+  });
+
+  describe('canonical matric identity & first-registered name unification', () => {
+    it('unifies returning dancer submitting Event 2 with /1 suffix and short name under Event 1 first-registered full name', () => {
+      ctx.db.styles.insert(
+        { id: 'st_hiphop', name: 'Hip Hop', aliases: ['hip hop'], colorKey: 'green', defaultWeekday: null, defaultStart: '20:00',
+          defaultEnd: '22:00', defaultInstructorId: '', defaultVenue: '', attendanceFolderId: '', videoFolderId: '' } as any,
+        'system',
+        ctx.now()
+      );
+      const src1 = seedSourceSheet(ctx, [HEADERS, ['2026-10-01 09:00:00', 'Chan Da Hui', '23005147', '0128178863', 'dahui@test.com', 'Popping']]);
+      const e1Res = call('events.create', {
+        name: 'OCT CLASS', type: 'monthly', startDate: '2026-10-01', endDate: '2026-10-31',
+        sheetUrl: `https://docs.google.com/spreadsheets/d/${src1}/edit`,
+        columnMap: { fullName: 1, matric: 2, contact: 3, email: 4, gender: null, nationality: null },
+        classIndex: 5, styleIds: ['st_popping'], sessions: []
+      });
+      expect(e1Res.ok).toBe(true);
+      const e1 = (e1Res.data as any).event;
+
+      const src2 = seedSourceSheet(ctx, [HEADERS, ['2026-11-01 10:00:00', 'Da Hui', '23005147/1', '0128178863', 'dahui@test.com', 'Hip Hop']]);
+      const e2Res = call('events.create', {
+        name: 'NOV CLASS', type: 'monthly', startDate: '2026-11-01', endDate: '2026-11-30',
+        sheetUrl: `https://docs.google.com/spreadsheets/d/${src2}/edit`,
+        columnMap: { fullName: 1, matric: 2, contact: 3, email: 4, gender: null, nationality: null },
+        classIndex: 5, styleIds: ['st_hiphop'], sessions: []
+      });
+      expect(e2Res.ok).toBe(true);
+      const e2 = (e2Res.data as any).event;
+
+      // Event 2 Members sheet, Attendance sheet, and MemberIndex all unify under "Chan Da Hui"
+      const e2Members = readEventMembers(ctx, ctx.db.events.get(e2.id)!);
+      expect(e2Members).toHaveLength(1);
+      expect(e2Members[0].fullName).toBe('Chan Da Hui');
+      expect(e2Members[0].matricKey).toBe('23005147');
+      expect(attendanceRow(e2.id, 'M-23005147')).toMatchObject({ fullName: 'Chan Da Hui' });
+
+      const activeIndex = ctx.db.memberIndex.find(m => m.active && m.matricKey === '23005147');
+      expect(activeIndex).toHaveLength(1);
+      expect(activeIndex[0].fullName).toBe('Chan Da Hui');
+      expect(activeIndex[0].eventIds).toEqual(expect.arrayContaining([e1.id, e2.id]));
+      expect(activeIndex[0].eventStyles?.[e1.id]).toEqual(['st_popping']);
+      expect(activeIndex[0].eventStyles?.[e2.id]).toEqual(['st_hiphop']);
+
+      // Raw Google Form response sheet of Event 2 stays untouched as historical record
+      expect(sourceTab(src2).getDisplayValues()[1][1]).toBe('Da Hui');
+      expect(sourceTab(src2).getDisplayValues()[1][2]).toBe('23005147/1');
+    });
+
+    it('consolidates pre-existing duplicate and unnormalized MemberIndex rows without inactive-row shadowing', () => {
+      const src1 = seedSourceSheet(ctx, [HEADERS, ['2026-10-01 09:00:00', 'Chan Da Hui', '23005147', '0128178863', 'dahui@test.com', 'Popping']]);
+      const e1Res = call('events.create', {
+        name: 'OCT CLASS', type: 'monthly', startDate: '2026-10-01', endDate: '2026-10-31',
+        sheetUrl: `https://docs.google.com/spreadsheets/d/${src1}/edit`,
+        columnMap: { fullName: 1, matric: 2, contact: 3, email: 4, gender: null, nationality: null },
+        classIndex: 5, styleIds: ['st_popping'], sessions: []
+      });
+      const e1 = (e1Res.data as any).event;
+
+      // Seed a legacy unnormalized active duplicate row AND an inactive duplicate row after it
+      ctx.db.memberIndex.insert(
+        {
+          id: 'mi_legacy_slash',
+          matricKey: '23005147/1',
+          nameKey: 'da hui',
+          fullName: 'Da Hui',
+          eventIds: ['evt_prior'],
+          eventStyles: { evt_prior: ['st_popping'] },
+          lastEventEnd: '2026-09-30'
+        } as any,
+        'legacy',
+        ctx.now()
+      );
+      const inactiveDup = ctx.db.memberIndex.insert(
+        {
+          id: 'mi_inactive_dup',
+          matricKey: '23005147',
+          nameKey: 'chan da hui',
+          fullName: 'Chan Da Hui',
+          eventIds: [],
+          eventStyles: {},
+          lastEventEnd: '2026-09-01'
+        } as any,
+        'legacy',
+        ctx.now()
+      );
+      ctx.db.memberIndex.deactivate(inactiveDup.id, inactiveDup.version, 'cleanup', ctx.now());
+
+      const src2 = seedSourceSheet(ctx, [HEADERS, ['2026-11-01 10:00:00', 'Da Hui', '23005147', '0128178863', 'dahui@test.com', 'Popping']]);
+      const e2Res = call('events.create', {
+        name: 'NOV CLASS', type: 'monthly', startDate: '2026-11-01', endDate: '2026-11-30',
+        sheetUrl: `https://docs.google.com/spreadsheets/d/${src2}/edit`,
+        columnMap: { fullName: 1, matric: 2, contact: 3, email: 4, gender: null, nationality: null },
+        classIndex: 5, styleIds: ['st_popping'], sessions: []
+      });
+      const e2 = (e2Res.data as any).event;
+
+      const allActive = ctx.db.memberIndex.find(m => m.active);
+      expect(allActive).toHaveLength(1);
+      expect(allActive[0].id).toBe('M-23005147');
+      expect(allActive[0].matricKey).toBe('23005147');
+      expect(allActive[0].fullName).toBe('Chan Da Hui');
+      expect(allActive[0].eventIds).toEqual(expect.arrayContaining(['evt_prior', e1.id, e2.id]));
+      expect(ctx.db.memberIndex.get('mi_legacy_slash')?.active).toBe(false);
+    });
+
+    it('importEventMembers honors explicitNameOverrides across MemberIndex, Members, and Attendance', () => {
+      const e = createEvent('OCT');
+      importEventMembers(ctx, ctx.db.events.get(e.id)!, {
+        full: true,
+        explicitNameOverrides: { '22001111': 'Ali Corrected' }
+      });
+
+      expect(names(e.id)).toEqual(['Ali Corrected']);
+      expect(attendanceRow(e.id, 'M-22001111')).toMatchObject({ fullName: 'Ali Corrected' });
+      const mi = ctx.db.memberIndex.find(m => m.active && m.matricKey === '22001111');
+      expect(mi).toHaveLength(1);
+      expect(mi[0].fullName).toBe('Ali Corrected');
+    });
+
+    it('loadDancerIndex normalizes matric variants and consolidates split rows keeping earliest non-dummy name', () => {
+      const e1 = createEvent('OCT');
+      const src2 = seedSourceSheet(ctx, [HEADERS, ['2026-11-01', 'Da Hui', '23005147', '', '', 'Popping']]);
+      const e2Res = call('events.create', {
+        name: 'NOV', type: 'monthly', startDate: '2026-11-01', endDate: '2026-11-30',
+        sheetUrl: `https://docs.google.com/spreadsheets/d/${src2}/edit`,
+        columnMap: { fullName: 1, matric: 2, contact: 3, email: 4, gender: null, nationality: null },
+        classIndex: 5, styleIds: ['st_popping'], sessions: []
+      });
+      const e2 = (e2Res.data as any).event;
+
+      // Replace MemberIndex rows for 23005147 with two split rows (later event row first, earlier event row second with /1)
+      for (const row of ctx.db.memberIndex.find(m => m.matricKey === '23005147' && m.active)) {
+        ctx.db.memberIndex.deactivate(row.id, row.version, 'test', ctx.now());
+      }
+      ctx.db.memberIndex.insert(
+        {
+          id: 'mi_split_nov',
+          matricKey: '23005147',
+          nameKey: 'da hui',
+          fullName: 'Da Hui',
+          eventIds: [e2.id],
+          eventStyles: { [e2.id]: ['st_popping'] },
+          lastEventEnd: '2026-11-30'
+        } as any,
+        'test',
+        ctx.now()
+      );
+      ctx.db.memberIndex.insert(
+        {
+          id: 'M-23005147',
+          matricKey: '23005147/1',
+          nameKey: 'chan da hui',
+          fullName: 'Chan Da Hui',
+          eventIds: [e1.id],
+          eventStyles: { [e1.id]: ['st_popping'] },
+          lastEventEnd: '2026-10-31'
+        } as any,
+        'test',
+        ctx.now()
+      );
+
+      const consolidated = loadDancerIndex(ctx, '23005147/1');
+      expect(consolidated.matricKey).toBe('23005147');
+      expect(consolidated.fullName).toBe('Chan Da Hui');
+      expect(consolidated.eventIds).toEqual(expect.arrayContaining([e1.id, e2.id]));
+      expect(ctx.db.memberIndex.find(m => m.active && m.id === 'mi_split_nov')).toHaveLength(0);
+    });
+
+    it('readEventMembers and dancerStylesInEvent normalize legacy /1 and hyphenated matricKeys', () => {
+      const e = createEvent('OCT');
+      const ev = ctx.db.events.get(e.id)!;
+      const membersSheet = drive.openSpreadsheet(ev.membersSpreadsheetId).sheet('Members') as FakeSheet;
+      membersSheet.appendRows([
+        ['M-23005147', 'Chan Da Hui', '2300-5147/1', '2300-5147/1', 'chan da hui', '', '', '', '', 'st_popping', 'Popping', '2026-10-01', '']
+      ]);
+      ctx.props.set('MEMBERS_V_' + ev.id, '999');
+
+      const members = readEventMembers(ctx, ev);
+      const dahui = members.find(m => m.fullName === 'Chan Da Hui');
+      expect(dahui?.matricKey).toBe('23005147');
+      expect(dancerStylesInEvent(ctx, ev, '23005147')).toEqual(expect.arrayContaining(['st_popping', 'Popping']));
+      expect(dancerStylesInEvent(ctx, ev, '2300-5147/1')).toEqual(expect.arrayContaining(['st_popping', 'Popping']));
     });
   });
 });

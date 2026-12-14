@@ -2,7 +2,7 @@ import { EventItem, Member } from '@umdsc/shared';
 import { Ctx, SheetPort } from '../ports';
 import { MEMBERS_COLUMNS } from '../db/schema';
 import { matchHeaders, Field } from '../logic/headerMatch';
-import { buildMembers } from '../logic/buildMembers';
+import { buildMembers, isDummyDancerName } from '../logic/buildMembers';
 import { hashSheet } from '../logic/events';
 import { bumpAttendanceVersion } from '../logic/attendanceVersion';
 import { logAudit } from '../logic/audit';
@@ -10,7 +10,7 @@ import { openSourceTab, timestampColumn, countUnknownClasses } from './eventSour
 import { membersChanged, readEventMembers } from './eventMembers';
 import { ensureEventFolder, ensureMembersSheet, ensureEventSheets, saveEventFields } from './eventSheets';
 import { syncGoogleFormSlotChoices } from './formGating';
-import { normalizeMatric } from '../logic/normalize';
+import { normalizeMatric, nameKey } from '../logic/normalize';
 import { isActiveMember } from '../logic/styleMatcher';
 
 export interface ImportResult {
@@ -258,8 +258,11 @@ function moveAttendanceRows(ctx: Ctx, event: EventItem, corrections: Map<string,
  * deactivates the entry so she is no longer treated as an active member.
  */
 function dropEventFromIndex(ctx: Ctx, event: EventItem, matricKey: string): void {
-  if (!matricKey) return;
-  const entries = ctx.db.memberIndex.find(m => m.matricKey === matricKey && m.active);
+  const normKey = normalizeMatric(matricKey) || matricKey;
+  if (!normKey) return;
+  const entries = ctx.db.memberIndex.find(
+    m => m.active && (normalizeMatric(m.matricKey) || m.matricKey) === normKey
+  );
   for (const entry of entries) {
     if (entry.eventIds.includes(event.id)) {
       const eventIds = entry.eventIds.filter(id => id !== event.id);
@@ -272,8 +275,37 @@ function dropEventFromIndex(ctx: Ctx, event: EventItem, matricKey: string): void
       ctx.db.memberIndex.update(entry.id, entry.version, patch as any, 'sync', ctx.now());
     }
     ctx.cache.remove('mi:' + entry.id);
+    if (entry.matricKey) ctx.cache.remove('mi:' + entry.matricKey);
   }
-  ctx.cache.remove('mi:' + matricKey);
+  ctx.cache.remove('mi:' + normKey);
+  if (matricKey && matricKey !== normKey) ctx.cache.remove('mi:' + matricKey);
+}
+
+function earliestEventStartForIndex(em: { eventIds?: string[] }, eventStartById: Map<string, string>): string {
+  let min = '\uffff';
+  for (const eid of em.eventIds || []) {
+    const start = eventStartById.get(eid);
+    if (start && start < min) min = start;
+  }
+  return min;
+}
+
+function pickCanonicalMemberName(
+  matching: { fullName: string; eventIds?: string[] }[],
+  eventStartById: Map<string, string>
+): string {
+  let bestName = '';
+  let bestStart = '\uffff';
+  for (const em of matching) {
+    const name = String(em.fullName || '').trim();
+    if (isDummyDancerName(name)) continue;
+    const start = earliestEventStartForIndex(em, eventStartById);
+    if (!bestName || start < bestStart) {
+      bestName = name;
+      bestStart = start;
+    }
+  }
+  return bestName;
 }
 
 export function sendRegistrationConfirmationEmail(ctx: Ctx, event: EventItem, member: Member): void {
@@ -323,13 +355,19 @@ export function sendRegistrationConfirmationEmail(ctx: Ctx, event: EventItem, me
 export function importEventMembers(
   ctx: Ctx,
   event: EventItem,
-  opts: { full: boolean; purgeRemoved?: boolean; force?: boolean; suppressFormReopen?: boolean }
+  opts: {
+    full: boolean;
+    purgeRemoved?: boolean;
+    force?: boolean;
+    suppressFormReopen?: boolean;
+    explicitNameOverrides?: Record<string, string>;
+  }
 ): ImportResult {
   const { tab, sheet: source } = openSourceTab(ctx, event.sourceSheetId, event.sourceTab);
   const data = source.getDisplayValues();
   const lastRow = data.length;
   const hash = hashSheet(data);
-  if (!opts.full && lastRow === event.sourceRowCount && hash === event.sourceLastRowHash) {
+  if (!opts.full && !opts.explicitNameOverrides && lastRow === event.sourceRowCount && hash === event.sourceLastRowHash) {
     return { changed: false, added: 0, updated: 0, flaggedRemoved: 0, purged: 0, corrected: 0, memberCount: event.memberCount, unknownClasses: [] };
   }
 
@@ -363,6 +401,42 @@ export function importEventMembers(
 
   const { members, timestampsByMember, incompleteRowCount, unknownClasses } = buildEventMembers(ctx, event, data);
   const hasIncompleteRows = incompleteRowCount > 0;
+
+  // Unify canonical fullName before writing Members / Attendance / MemberIndex:
+  // explicit admin/self-edit overrides take precedence; otherwise returning dancers
+  // keep their earliest non-dummy registered fullName across MemberIndex.
+  const eventStartById = new Map<string, string>();
+  for (const ev of ctx.db.events.find(e => e.active)) {
+    if (ev.startDate) eventStartById.set(ev.id, ev.startDate);
+  }
+  const existingActiveBeforeWrite = ctx.db.memberIndex.find(m => m.active);
+  const existingByMatricBeforeWrite = new Map<string, typeof existingActiveBeforeWrite>();
+  for (const em of existingActiveBeforeWrite) {
+    const canon = normalizeMatric(em.matricKey) || em.matricKey;
+    const list = existingByMatricBeforeWrite.get(canon) || [];
+    list.push(em);
+    existingByMatricBeforeWrite.set(canon, list);
+  }
+
+  for (const m of members) {
+    const canonKey = normalizeMatric(m.matricKey) || m.matricKey;
+    const overrideName = opts.explicitNameOverrides?.[canonKey]?.trim();
+    if (overrideName) {
+      m.fullName = overrideName;
+      m.nameKey = nameKey(overrideName);
+      continue;
+    }
+    const matching = existingByMatricBeforeWrite.get(canonKey) || [];
+    const hasOtherEvent = matching.some(em => (em.eventIds || []).some(eid => eid !== event.id));
+    if (hasOtherEvent) {
+      const canonicalExistingName = pickCanonicalMemberName(matching, eventStartById);
+      if (canonicalExistingName) {
+        m.fullName = canonicalExistingName;
+        m.nameKey = nameKey(canonicalExistingName);
+      }
+    }
+  }
+
   const incoming = new Map(members.map(m => [m.memberId, m]));
 
   // Members sheet: rewrite changed rows in one write, append new members in one write
@@ -505,7 +579,7 @@ export function importEventMembers(
     for (const g of gone) {
       const target = corrections.get(g.memberId);
       if (!target) continue;
-      if (g.matricKey !== target.matricKey) dropEventFromIndex(ctx, event, g.matricKey);
+      if (normalizeMatric(g.matricKey) !== normalizeMatric(target.matricKey)) dropEventFromIndex(ctx, event, g.matricKey);
       logAudit(ctx, 'sync', 'members.matricCorrected', target.memberId, `${g.memberId} → ${target.memberId} in ${event.name}`);
     }
   }
@@ -516,10 +590,14 @@ export function importEventMembers(
   if (refreshed.size > 0) refreshAttendanceFixedColumns(ctx, latest, refreshed);
 
   // A dancer whose sign-in entry was switched off earlier (e.g. a matric moved away) is signing up again
-  const inForm = new Set(members.map(m => m.matricKey));
-  for (const off of ctx.db.memberIndex.find(m => !m.active && inForm.has(m.matricKey))) {
+  const inForm = new Set(members.map(m => normalizeMatric(m.matricKey) || m.matricKey));
+  for (const off of ctx.db.memberIndex.find(
+    m => !m.active && inForm.has(normalizeMatric(m.matricKey) || m.matricKey)
+  )) {
     ctx.db.memberIndex.update(off.id, off.version, { active: true } as any, 'sync', ctx.now());
-    ctx.cache.remove('mi:' + off.matricKey);
+    if (off.matricKey) ctx.cache.remove('mi:' + off.matricKey);
+    const normOff = normalizeMatric(off.matricKey);
+    if (normOff) ctx.cache.remove('mi:' + normOff);
     ctx.cache.remove('mi:' + off.id);
   }
 
@@ -530,21 +608,23 @@ export function importEventMembers(
     ctx.cache.remove('mi:' + stale.id);
   }
 
-  // MemberIndex: one write for every dancer in this form, keyed by matricKey
+  // MemberIndex: one write for every dancer in this form, keyed by normalized matricKey
   const existingMembers = ctx.db.memberIndex.find(m => m.active);
   const now = ctx.now();
 
-  // Deduplicate any pre-existing duplicate active rows for the same matricKey
+  // Group active rows strictly by normalized matricKey so unnormalized variants consolidate
   const existingByMatric = new Map<string, typeof existingMembers>();
   for (const em of existingMembers) {
-    const list = existingByMatric.get(em.matricKey) || [];
+    const canon = normalizeMatric(em.matricKey) || em.matricKey;
+    const list = existingByMatric.get(canon) || [];
     list.push(em);
-    existingByMatric.set(em.matricKey, list);
+    existingByMatric.set(canon, list);
   }
 
   const rowsToUpsert = members.map(m => {
-    const matching = existingByMatric.get(m.matricKey) || [];
-    const prev = matching[0];
+    const canonKey = normalizeMatric(m.matricKey) || m.matricKey;
+    const matching = existingByMatric.get(canonKey) || [];
+    const primary = matching.find(em => em.id === 'M-' + canonKey) || matching[0];
 
     // Combine eventIds and eventStyles across all duplicate rows if any
     const allPrevEventIds = matching.flatMap(em => em.eventIds || []);
@@ -561,35 +641,40 @@ export function importEventMembers(
     mergedEventStyles[event.id] = [...m.styleIds];
 
     // Deactivate excess duplicate rows in the database
-    if (matching.length > 1) {
-      for (let i = 1; i < matching.length; i++) {
-        const extra = matching[i];
+    if (matching.length > 1 && primary) {
+      for (const extra of matching) {
+        if (extra.id === primary.id) continue;
         ctx.db.memberIndex.deactivate(extra.id, extra.version, 'sync-dedup', now);
-        ctx.cache.remove('mi:' + extra.matricKey);
+        if (extra.matricKey) ctx.cache.remove('mi:' + extra.matricKey);
+        ctx.cache.remove('mi:' + canonKey);
         ctx.cache.remove('mi:' + extra.id);
       }
     }
 
-    const targetId = prev ? prev.id : m.memberId;
+    const targetId = primary ? primary.id : m.memberId;
     const maxPrevEnd = matching.reduce((max, em) => (em.lastEventEnd && em.lastEventEnd > max ? em.lastEventEnd : max), '');
     const lastEventEnd = maxPrevEnd > latest.endDate ? maxPrevEnd : latest.endDate;
     const styleIds = [...m.styleIds];
-    const prevStyles = prev?.eventStyles?.[event.id];
+    const prevStyles = primary?.eventStyles?.[event.id];
 
     if (
-      !prev ||
-      !prev.eventIds.includes(event.id) ||
-      prev.fullName !== m.fullName ||
+      !primary ||
+      matching.length > 1 ||
+      primary.matricKey !== canonKey ||
+      !primary.eventIds.includes(event.id) ||
+      primary.fullName !== m.fullName ||
       !prevStyles ||
       prevStyles.join(',') !== styleIds.join(',')
     ) {
-      ctx.cache.remove('mi:' + m.matricKey);
+      ctx.cache.remove('mi:' + canonKey);
+      if (m.matricKey !== canonKey) ctx.cache.remove('mi:' + m.matricKey);
+      if (primary?.matricKey && primary.matricKey !== canonKey) ctx.cache.remove('mi:' + primary.matricKey);
       ctx.cache.remove('mi:' + targetId);
     }
 
     return {
       id: targetId,
-      matricKey: m.matricKey,
+      matricKey: canonKey,
       nameKey: m.nameKey,
       fullName: m.fullName,
       eventIds,
@@ -599,12 +684,12 @@ export function importEventMembers(
   });
 
   if (rowsToUpsert.length > 0) {
-    ctx.db.memberIndex.upsertMany('matricKey', rowsToUpsert, 'sync', now);
+    ctx.db.memberIndex.upsertMany('id', rowsToUpsert, 'sync', now);
   }
 
   if (!hasIncompleteRows && !correctionsHeld) {
     for (const entry of ctx.db.memberIndex.find(
-      m => m.active && (m.eventIds || []).includes(event.id) && !inForm.has(m.matricKey)
+      m => m.active && (m.eventIds || []).includes(event.id) && !inForm.has(normalizeMatric(m.matricKey) || m.matricKey)
     )) {
       dropEventFromIndex(ctx, event, entry.matricKey);
     }

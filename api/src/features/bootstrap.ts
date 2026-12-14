@@ -17,6 +17,8 @@ import { dancerStylesInEvent } from './eventMembers';
 import { ensureEventSheets } from './eventSheets';
 import { safeCachePut } from '../logic/cache';
 import { createTimer, logTimings, type Timer } from '../logic/timing';
+import { normalizeMatric, nameKey } from '../logic/normalize';
+import { isDummyDancerName } from '../logic/buildMembers';
 
 export function getAdminBootstrap(
   ctx: Ctx,
@@ -85,8 +87,9 @@ export function peekAdminBootstrap(
 
 /** The dancer's MemberIndex row, from the 10-minute cache when present. */
 export function loadDancerIndex(ctx: Ctx, matricKey: string): any {
-  const miKey = 'mi:' + matricKey;
-  const miCached = ctx.cache.get(miKey);
+  const normKey = normalizeMatric(matricKey) || matricKey;
+  const miKey = 'mi:' + normKey;
+  const miCached = ctx.cache.get(miKey) ?? (normKey !== matricKey ? ctx.cache.get('mi:' + matricKey) : null);
   if (miCached) {
     try {
       return JSON.parse(miCached);
@@ -96,7 +99,13 @@ export function loadDancerIndex(ctx: Ctx, matricKey: string): any {
   }
 
   const matches = ctx.db.memberIndex.find(
-    m => (m.id === matricKey || m.id === 'M-' + matricKey || m.matricKey === matricKey) && m.active
+    m =>
+      m.active &&
+      ((normalizeMatric(m.matricKey) || m.matricKey) === normKey ||
+        m.id === normKey ||
+        m.id === 'M-' + normKey ||
+        m.id === matricKey ||
+        m.id === 'M-' + matricKey)
   );
   if (matches.length === 0) {
     throw new AppError('NOT_FOUND', 'Dancer record not found');
@@ -104,8 +113,8 @@ export function loadDancerIndex(ctx: Ctx, matricKey: string): any {
 
   let dancer = matches[0];
 
-  // If multiple active rows exist for the same dancer, consolidate them
-  if (matches.length > 1) {
+  // If multiple active rows or an unnormalized matricKey exist for the same dancer, consolidate them
+  if (matches.length > 1 || dancer.matricKey !== normKey) {
     const allEventIds = Array.from(new Set(matches.flatMap(m => m.eventIds || [])));
     const mergedEventStyles: Record<string, string[]> = {};
     for (const m of matches) {
@@ -116,14 +125,36 @@ export function loadDancerIndex(ctx: Ctx, matricKey: string): any {
       }
     }
     const maxEnd = matches.reduce((max, m) => (m.lastEventEnd && m.lastEventEnd > max ? m.lastEventEnd : max), '');
-    const primary = matches.find(m => m.id === 'M-' + matricKey) || matches[0];
+    const primary = matches.find(m => m.id === 'M-' + normKey) || matches[0];
     const now = ctx.now();
+
+    const eventStartById = new Map<string, string>();
+    for (const ev of ctx.db.events.find(e => e.active)) {
+      if (ev.startDate) eventStartById.set(ev.id, ev.startDate);
+    }
+    let canonicalName = '';
+    let bestStart = '\uffff';
+    for (const m of matches) {
+      const candidate = String(m.fullName || '').trim();
+      if (isDummyDancerName(candidate)) continue;
+      let rowEarliest = '\uffff';
+      for (const eid of m.eventIds || []) {
+        const start = eventStartById.get(eid);
+        if (start && start < rowEarliest) rowEarliest = start;
+      }
+      if (!canonicalName || rowEarliest < bestStart) {
+        canonicalName = candidate;
+        bestStart = rowEarliest;
+      }
+    }
+    if (!canonicalName) canonicalName = primary.fullName;
 
     for (const extra of matches) {
       if (extra.id !== primary.id) {
         try {
           ctx.db.memberIndex.deactivate(extra.id, extra.version, 'dedup', now);
           ctx.cache.remove('mi:' + extra.id);
+          if (extra.matricKey) ctx.cache.remove('mi:' + extra.matricKey);
         } catch {
           // ignore
         }
@@ -135,6 +166,9 @@ export function loadDancerIndex(ctx: Ctx, matricKey: string): any {
         primary.id,
         primary.version,
         {
+          matricKey: normKey,
+          fullName: canonicalName,
+          nameKey: nameKey(canonicalName),
           eventIds: allEventIds,
           eventStyles: mergedEventStyles,
           lastEventEnd: maxEnd || primary.lastEventEnd
@@ -143,8 +177,18 @@ export function loadDancerIndex(ctx: Ctx, matricKey: string): any {
         now
       );
     } catch {
-      dancer = { ...primary, eventIds: allEventIds, eventStyles: mergedEventStyles };
+      dancer = {
+        ...primary,
+        matricKey: normKey,
+        fullName: canonicalName,
+        nameKey: nameKey(canonicalName),
+        eventIds: allEventIds,
+        eventStyles: mergedEventStyles
+      };
     }
+    if (primary.matricKey && primary.matricKey !== normKey) ctx.cache.remove('mi:' + primary.matricKey);
+    ctx.cache.remove('mi:' + primary.id);
+    if (matricKey !== normKey) ctx.cache.remove('mi:' + matricKey);
   }
 
   safeCachePut(ctx.cache, miKey, JSON.stringify(dancer), 60);

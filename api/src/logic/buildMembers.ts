@@ -16,6 +16,11 @@ export interface ImportWarning {
   detail: string;
 }
 
+export function isDummyDancerName(name: string): boolean {
+  const trimmed = String(name ?? '').trim();
+  return !trimmed || /^testing\s*[0-9]*$/i.test(trimmed) || trimmed.toLowerCase() === 'removed dancer';
+}
+
 export function buildMembers(input: {
   headers: string[];
   rows: string[][];
@@ -51,6 +56,7 @@ export function buildMembers(input: {
     {
       member: Member;
       timestampValue: number;
+      earliestNameTimestamp: number;
       rowNum: number;
     }
   >();
@@ -248,21 +254,33 @@ export function buildMembers(input: {
         (timestampsByMember[existing.member.memberId] ||= []).push(sourceTimestamp);
       }
 
-      // Preserve authentic name if incoming is dummy test name
-      const isTestName = /^testing\s*[0-9]*$/i.test(fullNameRaw);
-      const existingIsTestName = /^testing\s*[0-9]*$/i.test(existing.member.fullName);
-      const preferExistingName = !existingIsTestName && isTestName;
+      // Keep the earliest (first) non-dummy fullName and nameKey while taking latest contact/email/timestamp
+      const shouldReplaceName =
+        (isDummyDancerName(existing.member.fullName) && !isDummyDancerName(fullNameRaw)) ||
+        (!isDummyDancerName(fullNameRaw) &&
+          currentTimestampValue > 0 &&
+          (existing.earliestNameTimestamp === 0 || currentTimestampValue < existing.earliestNameTimestamp));
 
-      if (currentTimestampValue >= existing.timestampValue && !preferExistingName) {
+      const chosenFullName = shouldReplaceName ? fullNameRaw : existing.member.fullName;
+      const chosenNameKey = shouldReplaceName ? nk : existing.member.nameKey;
+      if (shouldReplaceName) {
+        existing.earliestNameTimestamp = currentTimestampValue;
+      }
+
+      if (currentTimestampValue >= existing.timestampValue) {
         existing.member = {
           ...currentMember,
           memberId: existing.member.memberId,
+          fullName: chosenFullName,
+          nameKey: chosenNameKey,
           styleIds: unionStyleIds,
           styleNames: unionStyleNames,
           flags: Array.from(unionFlagsSet)
         };
         existing.timestampValue = currentTimestampValue;
       } else {
+        existing.member.fullName = chosenFullName;
+        existing.member.nameKey = chosenNameKey;
         existing.member.styleIds = unionStyleIds;
         existing.member.styleNames = unionStyleNames;
         existing.member.flags = Array.from(unionFlagsSet);
@@ -275,6 +293,7 @@ export function buildMembers(input: {
       membersByMatric.set(matricKey, {
         member: currentMember,
         timestampValue: currentTimestampValue,
+        earliestNameTimestamp: isDummyDancerName(fullNameRaw) ? 0 : currentTimestampValue,
         rowNum
       });
     }
