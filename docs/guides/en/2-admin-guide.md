@@ -131,13 +131,15 @@ Open **Dancers (`/admin/members`)** to view all registered dancers.
 ### Direct Dancer & Class Enrollment Management (`/admin/members`)
 Admins (`members.import` permission) can manage dancer registrations and class enrollments directly on the website without manually editing Google Sheets:
 
-1. **Adding a New Dancer (`+ ADD DANCER`):**
-   - Click **`+ ADD DANCER`** in the toolbar to register a dancer into any active event.
-   - Enter their **Full Name**, **Matric Number**, optional contact details, and tick one or more **Dance Classes**.
-   - **Admin Slot Override:** If a class has already reached capacity (`FULL — ADMIN OVERRIDE (FORM STAYS CLOSED)`), admins can still enroll the dancer on the website; the system writes their row to the Google Form response sheet, syncs attendance and `MemberIndex`, sends their confirmation email (if an email was entered), and keeps the public Google Form / full class option **closed**.
-2. **Player Profile Cards & Editing (`DETAILS` / `INFO` → `EDIT DETAILS`):**
+1. **Two-Mode Dancer Enrollment (`+ ADD DANCER`):**
+   - Click **`+ ADD DANCER`** in the toolbar to open the two-mode enrollment dialog (`EXISTING DANCER` | `NEW DANCER`):
+     - **`EXISTING DANCER` (Database Lookup):** Search previously registered dancers across both active and archived events by name or matric number (`members.directory`). Dancers already in the target event are marked **`ALREADY IN EVENT`** and disabled; clicking an eligible dancer auto-fills their 6 editable profile fields (`members.lookupProfile`) so you only pick the target event and dance class(es) and click **`ENROLL DANCER`**.
+     - **`NEW DANCER` (Live Detection & Recovery):** Enter a brand-new dancer's **Full Name**, **Matric Number**, optional contact details, and tick one or more **Dance Classes**. If the typed matric matches a returning dancer, a gold banner offers one-click **`AUTO-FILL & LINK <NAME>`**; if a name mismatch is submitted, **`USE <NAME> & AUTO-FILL`** recovers and links their profile cleanly.
+   - **Historical Record Preservation & Admin Slot Override:** Enrolling a returning dancer writes **only** to the new target event's Google Form response sheet (past/archived sheets remain untouched), links the new event into `MemberIndex` and target `Attendance` sheets, sends a confirmation email (if entered), and — even when overriding a full class (`FULL — ADMIN OVERRIDE (FORM STAYS CLOSED)`) — keeps full public Google Forms **closed** (`suppressFormReopen: true`).
+2. **Player Profile Cards, `+ ENROLL IN EVENT` Shortcut & Editing (`DETAILS` / `INFO`):**
    - Clicking **DETAILS** (desktop) or **INFO** (phone) opens the dancer's **Player Profile Card**, showing their matric number, direct **WHATSAPP** and **MAILTO** links, gender, nationality, registration timestamp, enrolled classes, and system flags.
-   - Click **`EDIT DETAILS`** to correct personal details **or add, change, and drop Dance Classes** via the class checkboxes, then click **`SAVE TO FORM SHEET`**. Saving updates the primary row in the Google Form response sheet and clears any older duplicate submission rows so dropped classes are never re-added on future syncs.
+   - **`+ ENROLL IN EVENT` Shortcut:** Whenever an unenrolled active event exists, the `DETAILS` drawer displays **`+ ENROLL IN EVENT`** (including when viewing dancers from **archived events** or **`ALL EVENTS`**), opening **`EXISTING DANCER`** mode pre-filled with that dancer's saved profile.
+   - Click **`EDIT DETAILS`** on active events to correct personal details **or add, change, and drop Dance Classes** via the class checkboxes, then click **`SAVE TO FORM SHEET`**. Saving updates the primary row in the Google Form response sheet and clears any older duplicate submission rows so dropped classes are never re-added on future syncs.
 3. **Removing a Dancer (`REMOVE FROM EVENT`):**
    - Inside **`EDIT DETAILS`**, click **`REMOVE FROM EVENT`** → **`CONFIRM REMOVE`** to remove a dancer who quit an event. This clears all of their response rows in that event's Google Form response sheet and triggers an immediate sync.
 4. **Automatic Attendance & Database Cleanup:**

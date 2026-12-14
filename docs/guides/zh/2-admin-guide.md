@@ -131,12 +131,15 @@
 ### 舞者花名册与直接增删改管理 (`/admin/members`)
 拥有 `members.import` 权限的管理员可直接在网页后台完成舞者与所报舞种的增删改操作，无需手动翻找 Google Sheets：
 
-1. **直接新增舞者 (`+ ADD DANCER`)：**
-   - 点击工具栏上的 **`+ ADD DANCER`**，选择目标活动并填写 **Full Name**、**Matric Number**、联系方式及选报的 **Dance Classes**。
-   - **已满舞种管理员超额特批：** 若某舞种已达报名上限（显示 `FULL — ADMIN OVERRIDE (FORM STAYS CLOSED)`），管理员仍可从后台直接录入该舞者；系统会将其写入该活动的 Google 表单响应表、立即同步点名册与 `MemberIndex`、发送确认邮件（若填写了邮箱），同时保持公开 Google 表单及该满额舞种选项继续**关闭**。
-2. **属性卡片、修改资料与增减/更换舞种 (`DETAILS` / `INFO` → `EDIT DETAILS`)：**
+1. **双模式舞者录入与老学员续报 (`+ ADD DANCER`)：**
+   - 点击工具栏上的 **`+ ADD DANCER`** 打开双模式录入弹窗（**`EXISTING DANCER`** | **`NEW DANCER`**）：
+     - **`EXISTING DANCER`（历史库检索续报）：** 通过姓名或学号检索全库中**进行中及已归档历史活动**的往届舞者（`members.directory`）。已加入当前目标活动的学员会标记为 **`ALREADY IN EVENT`** 并禁止重复提交；点击可选舞者后会自动回填其最新 6 项个人资料（`members.lookupProfile`，均可按需微调），只需选择目标活动与舞种并点击 **`ENROLL DANCER`** 即可完成续报。
+     - **`NEW DANCER`（新学员录入与实时防重检测）：** 填写 **Full Name**、**Matric Number**、联系方式并勾选 **Dance Classes**。若输入的学号已存在于往期数据库，页面会弹出金色提示并提供一键 **`AUTO-FILL & LINK <NAME>`**；若提交时因姓名不一致触发校验拦截，亦可点击 **`USE <NAME> & AUTO-FILL`** 一键回填并关联原档案。
+   - **历史数据零污染与满额特批闭表保护：** 为老学员续报**仅会写入新目标活动**的 Google 表单响应表（往期与已归档表格完全保持原样不被改动），同时自动将新活动合并至 `MemberIndex`、同步目标 `Attendance` 点名表并发送确认邮件（若填写了邮箱）；即使管理员特批录入已满舞种（`FULL — ADMIN OVERRIDE (FORM STAYS CLOSED)`），公开 Google 表单及满额选项仍保持**关闭**（`suppressFormReopen: true`）。
+2. **属性卡片、`+ ENROLL IN EVENT` 快捷续报与修改资料 (`DETAILS` / `INFO`)：**
    - 电脑端点击 **DETAILS**、手机端点击 **INFO** 可展开舞者的**属性卡片**，查看学号、**WHATSAPP** 直连、**MAILTO** 邮箱、性别、国籍、报名时间戳、已报舞种及系统标记。
-   - 点击 **`EDIT DETAILS`** 可修改个人资料，或直接勾选/取消 **Dance Classes** 来**新增、更换或退选舞种**，点击 **`SAVE TO FORM SHEET`** 保存。系统会更新 Google 表单响应表的主记录并自动清理该舞者多余的旧重复提交行，防止已退选的舞种在下次同步时被重新合并回来。
+   - **`+ ENROLL IN EVENT` 快捷入口：** 只要存在该舞者尚未加入的进行中活动，**`DETAILS`** 抽屉顶部即会显示 **`+ ENROLL IN EVENT`** 按钮（在**已归档活动**或 **`ALL EVENTS`** 视图中同样可用），点击即可自动预填该舞者资料进入 **`EXISTING DANCER`** 模式快速报名新活动。
+   - 在进行中的活动下点击 **`EDIT DETAILS`** 可修改个人资料，或直接勾选/取消 **Dance Classes** 来**新增、更换或退选舞种**，点击 **`SAVE TO FORM SHEET`** 保存。系统会更新 Google 表单响应表的主记录并自动清理该舞者多余的旧重复提交行，防止已退选的舞种在下次同步时被重新合并回来。
 3. **从活动中移除舞者 (`REMOVE FROM EVENT`)：**
    - 在 **`EDIT DETAILS`** 底部点击 **`REMOVE FROM EVENT`** → **`CONFIRM REMOVE`**，即可将退课舞者从该活动的 Google 表单响应表中清除并立即触发同步。
 4. **点名表与数据库自动清理机制：**

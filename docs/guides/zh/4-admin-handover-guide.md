@@ -107,4 +107,4 @@
 | **Class Rep 看到无权访问的红字报错或看不到点名表** | 权限未刷新或舞种范围未分配 | 确认该账号已分配 **Class Rep** 角色并在 Member Roles Panel 中勾选了所属舞种。让其重新退出登入即可生效。 |
 | **舞者反映在音乐库中看不到其他舞种的歌曲** | 误触了舞种筛选标签 | **共享音乐库 (`/library`)** 默认对所有舞者开放全库。请舞者将舞种过滤药丸标签选为“全部 (All)”。 |
 | **视频上传至 99% 假死中断** | 手机屏幕锁屏导致后台网络被切断 | 提示负责人上传时保持屏幕常亮且不切换应用；150 MB 以上文件建议选用 **📦 SMALLER: COMPRESS FIRST**。 |
-| **舞者修改资料提示“Matric already belongs to another dancer”** | 填写的学号已被其他舞者档案占用 | 系统强制学号唯一性防串号。核实舞者真实身份后，管理员可直接在 **Dancers › EDIT DANCER** 中协助更正。 |
+| **舞者修改资料或新增时提示“Matric already belongs to another dancer”** | 学号被其他舞者档案占用，或往届老学员新报活动时姓名拼写略有差异 | 若为跨期/已归档活动的老学员续报新活动，请使用 **Dancers › `+ ADD DANCER` › `EXISTING DANCER`** 检索并自动回填（`members.directory` / `members.lookupProfile`），在 **`NEW DANCER`** 中点击 **`AUTO-FILL & LINK`** / **`USE <NAME> & AUTO-FILL`**，或直接在其 **`DETAILS`** 抽屉中点击 **`+ ENROLL IN EVENT`**。续报仅写入新活动响应表并合并 `MemberIndex`，同时保持已满公开表单继续关闭（`suppressFormReopen: true`）。若属自助修改时的学号误填，核实身份后通过 **`EDIT DETAILS`** 更正。 |
