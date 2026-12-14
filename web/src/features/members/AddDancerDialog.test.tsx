@@ -530,4 +530,121 @@ describe('AddDancerDialog', () => {
     );
     expect(mockCall).not.toHaveBeenCalledWith('members.lookupProfile', expect.anything());
   });
+
+  it('disables submit and blocks Enter submission while members.lookupProfile is pending, then submits after resolve', async () => {
+    let resolveLookup!: (value: any) => void;
+    const lookupPromise = new Promise((resolve) => {
+      resolveLookup = resolve;
+    });
+
+    mockCall.mockImplementation((action: string, payload: any) => {
+      if (action === 'members.directory') {
+        return Promise.resolve({ data: buildDirectory(payload?.eventId), dataVersion: 1 });
+      }
+      if (action === 'members.lookupProfile') {
+        return lookupPromise;
+      }
+      if (action === 'members.add') {
+        return Promise.resolve({ data: { memberId: 'M-23005147' }, dataVersion: 2 });
+      }
+      return Promise.resolve({ data: [], dataVersion: 1 });
+    });
+
+    const onSaved = vi.fn();
+    renderDialog({ onSaved });
+
+    fireEvent.click(screen.getByRole('tab', { name: /EXISTING DANCER/i }));
+    const chanBtn = (await screen.findByText(/Chan Da Hui/i)).closest('button')!;
+    fireEvent.click(chanBtn);
+
+    // Select a class while lookup is still pending
+    fireEvent.click(screen.getByLabelText(/Latin/i));
+
+    const loadingSubmitBtn = screen.getByRole('button', { name: /LOADING PROFILE/i });
+    expect(loadingSubmitBtn).toBeDisabled();
+
+    // Attempting to submit the form (e.g. pressing Enter) while loadingProfile is true must NOT call members.add
+    fireEvent.submit(loadingSubmitBtn.closest('form')!);
+    expect(mockCall).not.toHaveBeenCalledWith('members.add', expect.anything());
+
+    // Now resolve profile lookup
+    resolveLookup({
+      data: {
+        found: true,
+        profile: {
+          matricKey: '23005147',
+          matricRaw: '23005147',
+          fullName: 'Chan Da Hui',
+          contact: '0123456789',
+          email: 'chan@um.edu.my',
+          gender: 'Female',
+          nationality: 'Malaysian',
+          eventIds: ['evt_oct'],
+          eventNames: ['OCT CLASS']
+        }
+      },
+      dataVersion: 1
+    });
+
+    const enrollBtn = await screen.findByRole('button', { name: /ENROLL DANCER/i });
+    await waitFor(() => expect(enrollBtn).not.toBeDisabled());
+    expect((screen.getByLabelText(/Phone number/i) as HTMLInputElement).value).toBe('0123456789');
+
+    fireEvent.click(enrollBtn);
+    await waitFor(() =>
+      expect(mockCall).toHaveBeenCalledWith(
+        'members.add',
+        expect.objectContaining({
+          contact: '0123456789',
+          email: 'chan@um.edu.my',
+          linkExisting: true
+        })
+      )
+    );
+    expect(onSaved).toHaveBeenCalled();
+  });
+
+  it('shows non-blocking notice when members.lookupProfile rejects and still allows manual fill + submit', async () => {
+    mockCall.mockImplementation((action: string, payload: any) => {
+      if (action === 'members.directory') {
+        return Promise.resolve({ data: buildDirectory(payload?.eventId), dataVersion: 1 });
+      }
+      if (action === 'members.lookupProfile') {
+        return Promise.reject(new Error('Network error'));
+      }
+      if (action === 'members.add') {
+        return Promise.resolve({ data: { memberId: 'M-23005147' }, dataVersion: 2 });
+      }
+      return Promise.resolve({ data: [], dataVersion: 1 });
+    });
+
+    const onSaved = vi.fn();
+    renderDialog({ onSaved });
+
+    fireEvent.click(screen.getByRole('tab', { name: /EXISTING DANCER/i }));
+    const chanBtn = (await screen.findByText(/Chan Da Hui/i)).closest('button')!;
+    fireEvent.click(chanBtn);
+
+    expect(
+      await screen.findByText(/Could not load saved contact details — you can enter them manually below\./i)
+    ).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/Phone number/i), { target: { value: '0121112222' } });
+    fireEvent.click(screen.getByLabelText(/Latin/i));
+
+    const enrollBtn = screen.getByRole('button', { name: /ENROLL DANCER/i });
+    expect(enrollBtn).not.toBeDisabled();
+    fireEvent.click(enrollBtn);
+
+    await waitFor(() =>
+      expect(mockCall).toHaveBeenCalledWith(
+        'members.add',
+        expect.objectContaining({
+          contact: '0121112222',
+          linkExisting: true
+        })
+      )
+    );
+    expect(onSaved).toHaveBeenCalled();
+  });
 });

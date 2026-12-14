@@ -151,6 +151,7 @@ export const AddDancerDialog: React.FC<AddDancerDialogProps> = ({
   });
 
   const [loadingProfile, setLoadingProfile] = useState(false);
+  const [profileNotice, setProfileNotice] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [conflictLatest, setConflictLatest] = useState<ExistingMatricConflictLatest | null>(null);
@@ -177,6 +178,7 @@ export const AddDancerDialog: React.FC<AddDancerDialogProps> = ({
     const seq = ++lookupSeqRef.current;
     setError('');
     setConflictLatest(null);
+    setProfileNotice('');
     setLinkedExisting({
       matricKey: entry.matricKey,
       fullName: entry.fullName,
@@ -217,7 +219,11 @@ export const AddDancerDialog: React.FC<AddDancerDialogProps> = ({
         });
       }
     } catch {
-      // Fall back to MemberIndex name/matric when profile lookup is unavailable
+      if (lookupSeqRef.current === seq) {
+        setProfileNotice(
+          'Could not load saved contact details — you can enter them manually below.'
+        );
+      }
     } finally {
       if (lookupSeqRef.current === seq) {
         setLoadingProfile(false);
@@ -317,6 +323,7 @@ export const AddDancerDialog: React.FC<AddDancerDialogProps> = ({
       if (linkedExisting && normalizeMatricClient(nextValue) !== linkedExisting.matricKey) {
         lookupSeqRef.current += 1;
         setLoadingProfile(false);
+        setProfileNotice('');
         setLinkedExisting(null);
       }
     }
@@ -326,6 +333,7 @@ export const AddDancerDialog: React.FC<AddDancerDialogProps> = ({
     setMode(nextMode);
     setError('');
     setConflictLatest(null);
+    setProfileNotice('');
   };
 
   const toggleStyle = (styleId: string) => {
@@ -335,6 +343,7 @@ export const AddDancerDialog: React.FC<AddDancerDialogProps> = ({
   };
 
   const submit = async () => {
+    if (loadingProfile) return;
     if (!selectedEvent) {
       setError('No active event available for registration');
       return;
@@ -359,6 +368,7 @@ export const AddDancerDialog: React.FC<AddDancerDialogProps> = ({
     setSaving(true);
     setError('');
     setConflictLatest(null);
+    setProfileNotice('');
     try {
       const payload: Record<string, unknown> = {
         eventId: selectedEvent.id,
@@ -549,6 +559,11 @@ export const AddDancerDialog: React.FC<AddDancerDialogProps> = ({
                   Loading saved contact details…
                 </p>
               )}
+              {profileNotice && !loadingProfile && (
+                <p role="status" className="font-body text-[13px] text-[var(--neon-gold)] break-words">
+                  {profileNotice}
+                </p>
+              )}
             </div>
             <PixelButton
               type="button"
@@ -557,6 +572,7 @@ export const AddDancerDialog: React.FC<AddDancerDialogProps> = ({
               onClick={() => {
                 lookupSeqRef.current += 1;
                 setLoadingProfile(false);
+                setProfileNotice('');
                 setLinkedExisting(null);
               }}
               className="min-h-[44px] shrink-0"
@@ -663,15 +679,17 @@ export const AddDancerDialog: React.FC<AddDancerDialogProps> = ({
           </PixelButton>
           <PixelButton
             type="submit"
-            disabled={saving || !selectedEvent || isAlreadyInSelectedEvent}
+            disabled={saving || loadingProfile || !selectedEvent || isAlreadyInSelectedEvent}
           >
-            {linkedExisting
-              ? saving
-                ? 'ENROLLING…'
-                : 'ENROLL DANCER'
-              : saving
-                ? 'ADDING…'
-                : 'ADD DANCER'}
+            {loadingProfile
+              ? 'LOADING PROFILE…'
+              : linkedExisting
+                ? saving
+                  ? 'ENROLLING…'
+                  : 'ENROLL DANCER'
+                : saving
+                  ? 'ADDING…'
+                  : 'ADD DANCER'}
           </PixelButton>
         </div>
       </form>
