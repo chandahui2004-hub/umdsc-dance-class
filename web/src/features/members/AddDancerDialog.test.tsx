@@ -316,7 +316,8 @@ describe('AddDancerDialog', () => {
     fireEvent.change(screen.getByLabelText(/Matric number/i), { target: { value: '23005147/1' } });
 
     const banner = await screen.findByTestId('returning-dancer-banner');
-    expect(banner).toHaveTextContent(/Returning dancer found in database: Chan Da Hui/i);
+    expect(banner).toHaveTextContent(/Returning dancer found: Chan Da Hui/i);
+    expect(banner).toHaveTextContent(/Enrolling will link this event under their existing matric and registered name/i);
     const linkBtn = within(banner).getByRole('button', { name: /AUTO-FILL & LINK CHAN DA HUI/i });
     fireEvent.click(linkBtn);
 

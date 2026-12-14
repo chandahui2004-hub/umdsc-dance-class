@@ -602,7 +602,7 @@ export const AddDancerDialog: React.FC<AddDancerDialogProps> = ({
               className="p-3 border-2 border-[var(--neon-gold)] bg-[var(--night-1)] space-y-2"
             >
               <p className="font-body text-[14px] text-[var(--text-1)] break-words">
-                Returning dancer found in database:{' '}
+                Returning dancer found:{' '}
                 <strong className="text-[var(--neon-gold)]">{matchedDirectoryEntry.fullName}</strong>
                 {matchedDirectoryEntry.eventNames.length > 0 && (
                   <span className="text-[var(--text-2)]">
@@ -610,6 +610,7 @@ export const AddDancerDialog: React.FC<AddDancerDialogProps> = ({
                     (previous: {matchedDirectoryEntry.eventNames.join(', ')})
                   </span>
                 )}
+                . Enrolling will link this event under their existing matric and registered name.
               </p>
               <PixelButton
                 type="button"

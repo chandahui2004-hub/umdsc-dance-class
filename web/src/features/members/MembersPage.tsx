@@ -15,7 +15,16 @@ import { useCurrentEvent } from '../events/useCurrentEvent';
 import { session } from '../../lib/session';
 import { can } from '../../lib/permissions';
 import { EditDancerDialog } from './EditDancerDialog';
-import { AddDancerDialog } from './AddDancerDialog';
+import { AddDancerDialog, normalizeMatricClient } from './AddDancerDialog';
+
+function isDummyName(name?: string): boolean {
+  const trimmed = String(name || '').trim();
+  return !trimmed || /^testing\s*[0-9]*$/i.test(trimmed) || trimmed.toLowerCase() === 'removed dancer';
+}
+
+function pickNonEmpty(prev?: string, next?: string): string {
+  return next && String(next).trim() ? next : prev || '';
+}
 
 type AugmentedMember = Member & {
   eventNames?: string[];
@@ -54,8 +63,11 @@ export const MembersPage: React.FC = () => {
     enabled: isAll ? events.length > 0 : Boolean(eventId),
     queryFn: async () => {
       if (isAll) {
+        const sortedEvents = [...events].sort((a, b) =>
+          (a.startDate || '').localeCompare(b.startDate || '')
+        );
         const results = await Promise.all(
-          events.map(async (ev) => {
+          sortedEvents.map(async (ev) => {
             try {
               const res = await call<Member[]>('members.list', { eventId: ev.id });
               return (res.data || []).map((m) => ({ ...m, _eventName: ev.name, _eventId: ev.id }));
@@ -68,13 +80,15 @@ export const MembersPage: React.FC = () => {
         const dedupedMap = new Map<string, AugmentedMember>();
 
         for (const m of flat) {
-          const key = (m.matricKey || m.matricRaw || m.fullName).trim().toLowerCase();
+          const normMatric = normalizeMatricClient(m.matricKey || m.matricRaw);
+          const key = normMatric || m.fullName.trim().toLowerCase();
           const existing = dedupedMap.get(key);
           const evName = (m as any)._eventName;
           const evId = (m as any)._eventId as string;
           if (!existing) {
             dedupedMap.set(key, {
               ...m,
+              matricKey: normMatric || m.matricKey,
               styleNames: Array.from(new Set(m.styleNames || [])),
               styleIds: Array.from(new Set(m.styleIds || [])),
               eventNames: evName ? [evName] : [],
@@ -88,8 +102,20 @@ export const MembersPage: React.FC = () => {
               new Set([...(existing.eventNames || []), evName].filter(Boolean))
             ) as string[];
             const existingMap = existing.eventStylesMap || {};
+            const keepName =
+              isDummyName(existing.fullName) && !isDummyName(m.fullName)
+                ? m.fullName
+                : existing.fullName;
             dedupedMap.set(key, {
               ...existing,
+              fullName: keepName,
+              matricKey: normMatric || existing.matricKey,
+              matricRaw: pickNonEmpty(existing.matricRaw, m.matricRaw),
+              contact: pickNonEmpty(existing.contact, m.contact),
+              email: pickNonEmpty(existing.email, m.email),
+              gender: pickNonEmpty(existing.gender, m.gender),
+              nationality: pickNonEmpty(existing.nationality, m.nationality),
+              sourceTimestamp: pickNonEmpty(existing.sourceTimestamp, m.sourceTimestamp),
               styleNames: combinedStyles,
               styleIds: combinedStyleIds,
               eventNames: combinedEvents,

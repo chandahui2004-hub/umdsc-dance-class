@@ -105,6 +105,159 @@ describe('MembersPage Component', () => {
     expect(screen.getByText(/exit fullscreen/i)).toBeInTheDocument();
   });
 
+  it('unifies ALL EVENTS rows by normalized matric across suffix variants, keeps earliest non-dummy name, and keeps latest contact even when events are ordered newest-first', async () => {
+    mockUseCurrentEventState = {
+      events: [
+        { id: 'evt_dec', name: 'DEC CLASS', status: 'active', startDate: '2026-12-01', styleIds: ['st_hiphop'] },
+        { id: 'evt_oct', name: 'OCT CLASS', status: 'active', startDate: '2026-10-01', styleIds: ['st_popping'] }
+      ] as any,
+      current: null,
+      setCurrentId: vi.fn(),
+      isAll: true
+    };
+
+    mockCall.mockImplementation((action: string, payload: any) => {
+      if (action === 'members.list' && payload?.eventId === 'evt_oct') {
+        return Promise.resolve({
+          data: [
+            {
+              memberId: 'M-1',
+              matricKey: '23005147/1',
+              matricRaw: '23005147/1',
+              fullName: 'Chan Da Hui',
+              styleIds: ['st_popping'],
+              styleNames: ['Popping'],
+              contact: '0111111111',
+              email: 'old@test.com',
+              gender: 'Female',
+              nationality: 'Malaysian',
+              flags: []
+            }
+          ]
+        });
+      }
+      if (action === 'members.list' && payload?.eventId === 'evt_dec') {
+        return Promise.resolve({
+          data: [
+            {
+              memberId: 'M-2',
+              matricKey: '23005147',
+              matricRaw: '23005147',
+              fullName: 'Da Hui',
+              styleIds: ['st_hiphop'],
+              styleNames: ['Hip Hop'],
+              contact: '0128178863',
+              email: 'new@test.com',
+              gender: 'Female',
+              nationality: 'Malaysian',
+              flags: []
+            }
+          ]
+        });
+      }
+      return Promise.resolve({ data: [] });
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter>
+          <MembersPage />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/ROSTER COUNT: 1 OF 1 DANCERS/i)).toBeInTheDocument();
+    });
+
+    const table = screen.getByRole('table');
+    const bodyRows = within(table).getAllByRole('row').slice(1);
+    expect(bodyRows).toHaveLength(1);
+    expect(within(bodyRows[0]).getByText('Chan Da Hui')).toBeInTheDocument();
+    expect(within(bodyRows[0]).queryByText('Da Hui')).not.toBeInTheDocument();
+    expect(within(bodyRows[0]).getByText('0128178863')).toBeInTheDocument();
+    expect(within(bodyRows[0]).getByText('OCT CLASS')).toBeInTheDocument();
+    expect(within(bodyRows[0]).getByText('DEC CLASS')).toBeInTheDocument();
+    expect(within(bodyRows[0]).getByText('Popping')).toBeInTheDocument();
+    expect(within(bodyRows[0]).getByText('Hip Hop')).toBeInTheDocument();
+
+    // Open DETAILS drawer and verify both events, both classes, and latest contact are present
+    fireEvent.click(within(bodyRows[0]).getByRole('button', { name: 'DETAILS' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('Chan Da Hui')).toBeInTheDocument();
+    expect(within(dialog).getByText('OCT CLASS')).toBeInTheDocument();
+    expect(within(dialog).getByText('DEC CLASS')).toBeInTheDocument();
+    expect(within(dialog).getByText('Popping')).toBeInTheDocument();
+    expect(within(dialog).getByText('Hip Hop')).toBeInTheDocument();
+    expect(within(dialog).getByText(/WHATSAPP \(0128178863\)/i)).toBeInTheDocument();
+  });
+
+  it('replaces dummy earliest name (testing 1) with real full name from later event when merging ALL EVENTS', async () => {
+    mockUseCurrentEventState = {
+      events: [
+        { id: 'evt_oct', name: 'OCT CLASS', status: 'active', startDate: '2026-10-01', styleIds: ['st_popping'] },
+        { id: 'evt_dec', name: 'DEC CLASS', status: 'active', startDate: '2026-12-01', styleIds: ['st_hiphop'] }
+      ] as any,
+      current: null,
+      setCurrentId: vi.fn(),
+      isAll: true
+    };
+
+    mockCall.mockImplementation((action: string, payload: any) => {
+      if (action === 'members.list' && payload?.eventId === 'evt_oct') {
+        return Promise.resolve({
+          data: [
+            {
+              memberId: 'M-1',
+              matricKey: '23005147/1',
+              matricRaw: '23005147/1',
+              fullName: 'testing 1',
+              styleIds: ['st_popping'],
+              styleNames: ['Popping'],
+              contact: '0111111111',
+              email: 't@test.com',
+              flags: []
+            }
+          ]
+        });
+      }
+      if (action === 'members.list' && payload?.eventId === 'evt_dec') {
+        return Promise.resolve({
+          data: [
+            {
+              memberId: 'M-2',
+              matricKey: '23005147',
+              matricRaw: '23005147',
+              fullName: 'Chan Da Hui',
+              styleIds: ['st_hiphop'],
+              styleNames: ['Hip Hop'],
+              contact: '0128178863',
+              email: 'chan@test.com',
+              flags: []
+            }
+          ]
+        });
+      }
+      return Promise.resolve({ data: [] });
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter>
+          <MembersPage />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/ROSTER COUNT: 1 OF 1 DANCERS/i)).toBeInTheDocument();
+    });
+
+    const table = screen.getByRole('table');
+    expect(within(table).getByText('Chan Da Hui')).toBeInTheDocument();
+    expect(within(table).queryByText('testing 1')).not.toBeInTheDocument();
+  });
+
   it('scopes dance style dropdown to only the styles in the currently selected event', async () => {
     mockUseCurrentEventState = {
       events: [
